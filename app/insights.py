@@ -188,7 +188,20 @@ SELECT
   s.close_date,
   s.option_expiry,
   s.status,
-  s.total_pnl
+  s.total_pnl,
+  CASE
+    WHEN s.trade_group_type = 'option_contract' THEN (
+      SELECT MAX(GREATEST(
+        COALESCE(c.contracts_sold_to_open, 0),
+        COALESCE(c.contracts_bought_to_open, 0)
+      ))
+      FROM `ccwj-dbt.analytics.int_option_contracts` c
+      WHERE c.tenant_id IS NOT DISTINCT FROM s.tenant_id
+        AND c.account = s.account
+        AND c.user_id IS NOT DISTINCT FROM s.user_id
+        AND c.trade_symbol = s.trade_symbol
+    )
+  END AS quantity
 FROM `ccwj-dbt.analytics.int_strategy_classification` s
 JOIN week_side side
   ON DATE_TRUNC(s.close_date, ISOWEEK) = side.week_start
@@ -296,7 +309,18 @@ seq_grouped AS (
             REGEXP_EXTRACT(s.trade_symbol, r'(\\d{{6}})[CP]'),
             CAST(s.option_expiry AS STRING),
             s.trade_symbol
-          )
+          ), '|',
+          COALESCE(CAST((
+            SELECT MAX(GREATEST(
+              COALESCE(c.contracts_sold_to_open, 0),
+              COALESCE(c.contracts_bought_to_open, 0)
+            ))
+            FROM `ccwj-dbt.analytics.int_option_contracts` c
+            WHERE c.tenant_id IS NOT DISTINCT FROM s.tenant_id
+              AND c.account = s.account
+              AND c.user_id IS NOT DISTINCT FROM s.user_id
+              AND c.trade_symbol = s.trade_symbol
+          ) AS STRING), '0')
         )
       ELSE s.trade_symbol
     END AS unit_key

@@ -575,11 +575,24 @@ def _strategy_chart_rows(filtered):
 # positions_summary aggregates so the tag-scoped rollup lands on the same grain.
 POSITIONS_TAG_STRAT_QUERY = """
     SELECT
-        tenant_id, account, user_id, symbol, strategy, status,
-        open_date, close_date, option_expiry, trade_symbol, days_in_trade,
-        total_pnl, realized_pnl, unrealized_pnl,
-        num_trades, premium_received, premium_paid, is_winner
-    FROM `ccwj-dbt.analytics.int_strategy_classification`
+        s.tenant_id, s.account, s.user_id, s.symbol, s.strategy, s.status,
+        s.open_date, s.close_date, s.option_expiry, s.trade_symbol, s.days_in_trade,
+        s.total_pnl, s.realized_pnl, s.unrealized_pnl,
+        s.num_trades, s.premium_received, s.premium_paid, s.is_winner,
+        CASE
+            WHEN s.trade_group_type = 'option_contract' THEN (
+                SELECT MAX(GREATEST(
+                    COALESCE(c.contracts_sold_to_open, 0),
+                    COALESCE(c.contracts_bought_to_open, 0)
+                ))
+                FROM `ccwj-dbt.analytics.int_option_contracts` c
+                WHERE c.tenant_id IS NOT DISTINCT FROM s.tenant_id
+                  AND c.account = s.account
+                  AND c.user_id IS NOT DISTINCT FROM s.user_id
+                  AND c.trade_symbol = s.trade_symbol
+            )
+        END AS quantity
+    FROM `ccwj-dbt.analytics.int_strategy_classification` s
     WHERE 1=1 {tenant_filter}
 """
 

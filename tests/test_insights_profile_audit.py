@@ -80,6 +80,8 @@ def test_discovery_sequence_groups_spreads_and_skips_undecided():
     assert "LOGICAL_AND(status = 'Closed')" in sql
     assert "ROUND(total_pnl, 2) > 0" in sql
     assert "ROUND(total_pnl, 2) < 0" in sql
+    assert "contracts_sold_to_open" in sql
+    assert "c.tenant_id IS NOT DISTINCT FROM s.tenant_id" in sql
     for name in SPREAD_STRATEGIES:
         assert f"'{name}'" in sql
 
@@ -141,6 +143,47 @@ def test_weekly_summary_groups_a_spread_and_picks_the_true_best():
     assert "$100.00" not in text
     assert "a spread counts as one" in text
     assert "not included" in text
+
+
+def test_weekly_query_projects_option_quantity_for_structure_grouping():
+    assert "int_option_contracts` c" in insights.WEEKLY_QA_QUERY
+    assert "END AS quantity" in insights.WEEKLY_QA_QUERY
+    assert "c.tenant_id IS NOT DISTINCT FROM s.tenant_id" in insights.WEEKLY_QA_QUERY
+
+
+def test_weekly_summary_keeps_unequal_condor_sides_separate():
+    """Different-sized call and put spreads are two outcomes, not one condor."""
+    rows = []
+    for trade_symbol, quantity, pnl in [
+        (_occ("SPXW", "270115", "C", 5000), 1, 250),
+        (_occ("SPXW", "270115", "C", 5010), 1, -50),
+        (_occ("SPXW", "270115", "P", 4800), 2, -200),
+        (_occ("SPXW", "270115", "P", 4790), 2, -50),
+    ]:
+        rows.append({
+            "week_start": date(2027, 1, 11),
+            "tenant_id": "snaptrade:a",
+            "account": "A",
+            "user_id": "1",
+            "symbol": "SPX",
+            "strategy": "Iron Condor",
+            "trade_symbol": trade_symbol,
+            "open_date": date(2027, 1, 11),
+            "close_date": date(2027, 1, 15),
+            "option_expiry": date(2027, 1, 15),
+            "status": "Closed",
+            "total_pnl": pnl,
+            "quantity": quantity,
+            "trades_opened": 4,
+            "dividends_amount": 0,
+        })
+
+    summary = insights.summarize_weekly_closes(pd.DataFrame(rows))
+
+    assert summary["winners"] == 1
+    assert summary["losers"] == 1
+    assert summary["pnl"] == -50
+    assert sorted([summary["best"]["pnl"], summary["worst"]["pnl"]]) == [-250, 200]
 
 
 def test_weekly_all_losers_and_large_dollars_stay_literal():
@@ -285,6 +328,48 @@ def test_option_record_from_fills_groups_and_drops_edge_cases():
     scoped = option_record_from_fills(paper_win, tenant_ids=["snaptrade:real"])
     assert scoped["winners"] == 0
     assert scoped["losers"] == 1
+
+
+def test_option_record_keeps_unequal_condor_sides_separate():
+    """A one-lot call spread cannot consume a two-lot put spread."""
+    opened = date(2027, 1, 11)
+    closed = date(2027, 1, 15)
+    fills = []
+    for trade_symbol, quantity, open_amount, close_amount, open_action, close_action in [
+        (
+            _occ("SPXW", "270115", "C", 5000),
+            1, 300, -50, "option_sell_to_open", "option_buy_to_close",
+        ),
+        (
+            _occ("SPXW", "270115", "C", 5010),
+            1, -100, 50, "option_buy_to_open", "option_sell_to_close",
+        ),
+        (
+            _occ("SPXW", "270115", "P", 4800),
+            2, 400, -600, "option_sell_to_open", "option_buy_to_close",
+        ),
+        (
+            _occ("SPXW", "270115", "P", 4790),
+            2, -100, 50, "option_buy_to_open", "option_sell_to_close",
+        ),
+    ]:
+        fills.extend([
+            _fill(
+                opened, "SPX", open_action, trade_symbol,
+                quantity, open_amount,
+            ),
+            _fill(
+                closed, "SPX", close_action, trade_symbol,
+                quantity, close_amount,
+            ),
+        ])
+
+    assert option_record_from_fills(fills) == {
+        "winners": 1,
+        "losers": 1,
+        "zeros": 0,
+        "decided": 2,
+    }
 
 
 def test_partial_contract_does_not_drop_independent_completed_spread():
