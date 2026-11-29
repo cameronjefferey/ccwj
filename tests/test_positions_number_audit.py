@@ -117,6 +117,34 @@ def test_tag_rollup_counts_a_spread_as_one_outcome():
     assert float(rolled.iloc[0]["avg_pnl_per_trade"]) == 100
 
 
+def test_tag_rollup_keeps_unequal_condor_sides_separate():
+    from app.positions_page import (
+        POSITIONS_TAG_STRAT_QUERY,
+        _rollup_classification_rows,
+    )
+
+    assert "END AS quantity" in POSITIONS_TAG_STRAT_QUERY
+    assert "c.tenant_id IS NOT DISTINCT FROM s.tenant_id" in POSITIONS_TAG_STRAT_QUERY
+
+    call_short = _leg(pnl=250, expiry="2027-01-15", symbol_id="call-short")
+    call_long = _leg(pnl=-50, expiry="2027-01-15", symbol_id="call-long")
+    put_short = _leg(pnl=-200, expiry="2027-01-15", symbol_id="put-short")
+    put_long = _leg(pnl=-50, expiry="2027-01-15", symbol_id="put-long")
+    for row in (call_short, call_long):
+        row.update(strategy="Iron Condor", quantity=1)
+    for row in (put_short, put_long):
+        row.update(strategy="Iron Condor", quantity=2)
+
+    rolled = _rollup_classification_rows(pd.DataFrame([
+        call_short, call_long, put_short, put_long,
+    ]))
+
+    assert int(rolled.iloc[0]["num_winners"]) == 1
+    assert int(rolled.iloc[0]["num_losers"]) == 1
+    assert int(rolled.iloc[0]["num_closed_units"]) == 2
+    assert float(rolled.iloc[0]["avg_pnl_per_trade"]) == -25
+
+
 def _row(*, avg, units, days, groups, pnl):
     return {
         "tenant_id": "snaptrade:one",
