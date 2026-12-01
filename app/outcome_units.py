@@ -723,15 +723,68 @@ def split_option_lots(outcome):
         return [outcome]
 
     class _Lot:
-        def __init__(self, price, index):
+        def __init__(self, price, index, episode=None):
             self.price = price
             self.index = index
+            self.episode = episode
             self.qty = 0.0
             self.remaining = 0.0
             self.open_cash = 0.0
             self.opens = []
             self.closes = []
             self.open_date = ""
+
+    # Price alone is not a lifetime boundary. A contract can be closed and
+    # reopened at the same premium before expiry; grouping both opens into one
+    # lot cancels an earlier win against a later loss. Split only at an
+    # unambiguous overnight flat boundary. Same-day close/reopens keep the
+    # established lot allocation because fill order within a warehouse day is
+    # not guaranteed.
+    dated_fills: dict[int, list[dict]] = {}
+    complete_tape = True
+    for trade in fills:
+        try:
+            day_key = date.fromisoformat(_fill_date(trade)).toordinal()
+        except (TypeError, ValueError):
+            complete_tape = False
+            break
+        dated_fills.setdefault(day_key, []).append(trade)
+    episode_by_fill = {}
+    episode_index = 0
+    running_qty = 0.0
+    if complete_tape:
+        for day_key in sorted(dated_fills):
+            day_fills = dated_fills[day_key]
+            for trade in day_fills:
+                episode_by_fill[id(trade)] = episode_index
+            opened = sum(
+                _fill_qty(trade)
+                for trade in day_fills
+                if _fill_action(trade) in OPEN_OPTION_ACTIONS
+            )
+            closed = sum(
+                _fill_qty(trade)
+                for trade in day_fills
+                if _fill_action(trade) in CLOSE_OPTION_ACTIONS
+            )
+            running_qty += opened - closed
+            if running_qty < -1e-6:
+                complete_tape = False
+                break
+            if abs(running_qty) <= 1e-6:
+                running_qty = 0.0
+                episode_index += 1
+    split_episodes = (
+        complete_tape
+        and len(set(episode_by_fill.values())) > 1
+        and len(episode_by_fill) == len(fills)
+    )
+    if split_episodes:
+        fills = [
+            trade
+            for day_key in sorted(dated_fills)
+            for trade in dated_fills[day_key]
+        ]
 
     lots = []
     by_price = {}
@@ -740,10 +793,12 @@ def split_option_lots(outcome):
         action = _fill_action(trade)
         if action in open_actions:
             price = round(_fill_price(trade), 4)
-            lot = by_price.get(price)
+            episode = episode_by_fill.get(id(trade)) if split_episodes else None
+            lot_key = (episode, price)
+            lot = by_price.get(lot_key)
             if lot is None:
-                lot = _Lot(price, len(lots))
-                by_price[price] = lot
+                lot = _Lot(price, len(lots), episode)
+                by_price[lot_key] = lot
                 lots.append(lot)
             qty = _fill_qty(trade)
             lot.qty += qty
@@ -776,7 +831,12 @@ def split_option_lots(outcome):
         amount = _fill_amount(trade)
         if qty <= 1e-9:
             continue
-        exact = [lot for lot in lots if abs(lot.remaining - qty) < 1e-6]
+        close_episode = episode_by_fill.get(id(trade)) if split_episodes else None
+        exact = [
+            lot for lot in lots
+            if abs(lot.remaining - qty) < 1e-6
+            and (not split_episodes or lot.episode == close_episode)
+        ]
         if exact:
             target = min(exact, key=lambda lot: (lot.open_date or "9999", lot.index))
             target.closes.append(trade)
@@ -788,6 +848,8 @@ def split_option_lots(outcome):
             if left_qty <= 1e-9:
                 break
             if lot.remaining <= 1e-9:
+                continue
+            if split_episodes and lot.episode != close_episode:
                 continue
             take = min(lot.remaining, left_qty)
             frac = take / left_qty if left_qty else 0.0
@@ -860,7 +922,8 @@ def _lot_slice(parent, lot, *, qty, open_cash, pnl, close_type, close_date, raw,
     if lot.open_date:
         row["open_date"] = lot.open_date
     row["raw_trades"] = raw
-    row["lot_id"] = f"{lot.price:.4f}:{suffix}"
+    episode = f":e{lot.episode}" if lot.episode is not None else ""
+    row["lot_id"] = f"{lot.price:.4f}{episode}:{suffix}"
     basis = abs(open_cash)
     if direction == "Sold":
         row["premium_received"] = round(basis, 2)
