@@ -16,6 +16,7 @@ from app.grouped_trades import (
     plain_label,
     stamp_grouped_counts,
 )
+from app.outcome_units import split_option_lots
 from app.sector_labels import classify_symbol
 from app.strategies import dte_breakdown
 
@@ -46,6 +47,18 @@ def _counted(units):
     winners = sum(unit["num_winners"] for unit in rows)
     losers = sum(unit["num_losers"] for unit in rows)
     return rows, winners, losers
+
+
+def option_fill(symbol, action, quantity, price, amount, trade_date):
+    return {
+        "tenant_id": "snaptrade:1",
+        "trade_symbol": symbol,
+        "action": action,
+        "quantity": quantity,
+        "price": price,
+        "amount": amount,
+        "trade_date": trade_date,
+    }
 
 
 def test_call_spread_is_one_trade_and_fees_stay_in_the_net():
@@ -148,6 +161,83 @@ def test_closed_slice_overrides_its_open_parent_when_pairing_spreads():
         ("Closed", 60.0, 1, 0),
         ("Open", 280.0, 0, 0),
     ]
+
+
+def test_same_price_reopened_contract_keeps_both_closed_results():
+    symbol = occ("AMD", "250117", "C", 100)
+    rows = [
+        leg(strategy="Covered Call", direction="Sold", quantity=2,
+            trade_symbol=symbol, total_pnl=0),
+    ]
+    fills = [
+        option_fill(symbol, "option_sell_to_open", 1, 1, 100, "2025-01-02"),
+        option_fill(symbol, "option_buy_to_close", 1, 0.5, -50, "2025-01-03"),
+        option_fill(symbol, "option_sell_to_open", 1, 1, 100, "2025-01-10"),
+        option_fill(symbol, "option_buy_to_close", 1, 1.5, -150, "2025-01-11"),
+    ]
+
+    for tape in (fills, list(reversed(fills))):
+        counted, winners, losers = _counted(group_book_trades(rows, tape))
+
+        assert sorted(unit["pnl"] for unit in counted) == [-50, 50]
+        assert winners == 1
+        assert losers == 1
+        slices = split_option_lots({
+            **rows[0],
+            "type": "option",
+            "raw_trades": tape,
+        })
+        assert len({item["lot_id"] for item in slices}) == 2
+
+
+def test_reopened_episode_closes_do_not_consume_future_same_size_lot():
+    symbol = occ("AMD", "250117", "C", 100)
+    rows = [
+        leg(strategy="Covered Call", direction="Sold", quantity=3,
+            trade_symbol=symbol, total_pnl=50),
+    ]
+    fills = [
+        option_fill(symbol, "option_sell_to_open", 2, 1, 200, "2025-01-02"),
+        option_fill(symbol, "option_buy_to_close", 1, 0.4, -40, "2025-01-03"),
+        option_fill(symbol, "option_buy_to_close", 1, 0.6, -60, "2025-01-04"),
+        option_fill(symbol, "option_sell_to_open", 1, 1, 100, "2025-01-10"),
+        option_fill(symbol, "option_buy_to_close", 1, 1.5, -150, "2025-01-11"),
+    ]
+
+    counted, winners, losers = _counted(group_book_trades(rows, fills))
+
+    assert sorted(unit["pnl"] for unit in counted) == [-50, 100]
+    assert winners == 1
+    assert losers == 1
+
+
+def test_same_price_open_reopen_keeps_its_own_open_date():
+    symbol = occ("AMD", "250117", "C", 100)
+    fills = [
+        option_fill(symbol, "option_sell_to_open", 1, 1, 100, "2025-01-02"),
+        option_fill(symbol, "option_buy_to_close", 1, 0.5, -50, "2025-01-03"),
+        option_fill(symbol, "option_sell_to_open", 1, 1, 100, "2025-01-10"),
+    ]
+
+    slices = split_option_lots({
+        **leg(
+            strategy="Covered Call",
+            direction="Sold",
+            status="Open",
+            close_date="",
+            quantity=2,
+            trade_symbol=symbol,
+            total_pnl=80,
+        ),
+        "type": "option",
+        "raw_trades": fills,
+    })
+
+    assert sorted((item["close_type"], item["open_date"]) for item in slices) == [
+        ("Closed", "2025-01-02"),
+        ("Open", "2025-01-10"),
+    ]
+    assert len({item["lot_id"] for item in slices}) == 2
 
 
 def test_vertical_pairing_is_independent_of_warehouse_row_order():
