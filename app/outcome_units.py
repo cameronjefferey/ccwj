@@ -1057,12 +1057,50 @@ def _contract_cp(row) -> str:
     return parsed["cp"] if parsed else ""
 
 
+def _record_structure_sort_key(row, *, put_side=False) -> tuple:
+    """Canonical inner-to-outer order for profile call/put structures."""
+    sources = list(row.get("legs") or []) or [row]
+    strikes = []
+    contracts = []
+    for source in sources:
+        symbol = str(source.get("trade_symbol") or "")
+        parsed = parse_occ(symbol)
+        if parsed:
+            strikes.append(float(parsed["strike"]))
+        contracts.append((
+            symbol,
+            str(source.get("lot_id") or ""),
+            str(source.get("direction") or ""),
+        ))
+    strikes.sort()
+    strike_rank = (
+        tuple(-strike for strike in reversed(strikes))
+        if put_side else tuple(strikes)
+    )
+    return (
+        str(row.get("open_date") or "")[:10],
+        strike_rank,
+        tuple(sorted(contracts)),
+        _abs_num(row.get("quantity")),
+        str(row.get("close_date") or "")[:10],
+        str(row.get("pnl") or ""),
+    )
+
+
 def _pair_structures(calls, puts):
     """Pair a call structure with a put structure of the same size.
 
     Two condors opened the same day stay two results when the contract
     counts differ. Leftovers stay their own results.
     """
+    calls = sorted(
+        calls,
+        key=lambda row: _record_structure_sort_key(row, put_side=False),
+    )
+    puts = sorted(
+        puts,
+        key=lambda row: _record_structure_sort_key(row, put_side=True),
+    )
     unused = set(range(len(puts)))
     pairs = []
     for call in calls:

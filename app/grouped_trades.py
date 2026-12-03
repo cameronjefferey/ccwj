@@ -426,12 +426,48 @@ def _same_contract_count(left, right) -> bool:
     ) < 1e-6
 
 
+def _structure_pair_sort_key(row, *, put_side=False) -> tuple:
+    """Canonical inner-to-outer order for same-size call/put structures."""
+    sources = list(row.get("legs") or []) or [row]
+    strikes = []
+    contracts = []
+    for source in sources:
+        symbol = str(source.get("trade_symbol") or "")
+        parsed = parse_occ(symbol)
+        if parsed:
+            strikes.append(_num(parsed["strike"]))
+        contracts.append((
+            symbol,
+            str(source.get("lot_id") or ""),
+            str(source.get("direction") or ""),
+        ))
+    strikes.sort()
+    strike_rank = (
+        tuple(-strike for strike in reversed(strikes))
+        if put_side else tuple(strikes)
+    )
+    return (
+        _iso(_anchor_value(row, "open_date")),
+        strike_rank,
+        tuple(sorted(contracts)),
+        round(abs(_num(_anchor_value(row, "quantity"))), 9),
+        _iso(_anchor_value(row, "close_date")),
+        round(_structure_pnl(row), 2),
+    )
+
+
 def _pair_call_put(rows, *, same_direction: bool) -> list:
     """Pair a call structure with a put structure. Leftovers stay separate."""
     used_puts = set()
     pairs = []
-    calls = [row for row in rows if _cp(row) == "C"]
-    puts = [row for row in rows if _cp(row) == "P"]
+    calls = sorted(
+        (row for row in rows if _cp(row) == "C"),
+        key=lambda row: _structure_pair_sort_key(row, put_side=False),
+    )
+    puts = sorted(
+        (row for row in rows if _cp(row) == "P"),
+        key=lambda row: _structure_pair_sort_key(row, put_side=True),
+    )
     for call in calls:
         match = None
         for index, put in enumerate(puts):
