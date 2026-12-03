@@ -877,13 +877,21 @@ def snaptrade_callback():
         _portal_cancel_flash(had_existing=bool(prior_ids))
         return _after_portal("snaptrade_accounts_page")
 
+    practice_paper_return = bool(
+        practice_return
+        and any(
+            _account_is_alpaca_paper(acc)
+            for acc in accounts
+            if isinstance(acc, dict)
+        )
+    )
     if not reconnect_label and not new_ids and not recovery_existing:
         # Only accounts we already had. A cancel (or a no-op re-auth)
         # must not flash "Connected N" or open the name-now step.
         # A practice return that already has the paper account is the
         # learner coming back, not a cancelled Schwab connect.
         if practice_return:
-            if any(_account_is_alpaca_paper(acc) for acc in accounts if isinstance(acc, dict)):
+            if practice_paper_return:
                 flash("Paper account connected. Pick a call or a put.", "success")
             else:
                 _portal_cancel_flash(had_existing=True)
@@ -1086,7 +1094,8 @@ def snaptrade_callback():
         # history-and-Overview waiting room. The survey still shows
         # (``first=1``); Practice is where they go after Save or Skip.
         paper_only = bool(newly_saved and paper_saved == newly_saved)
-        if paper_only or (practice_return and needs_quiz and newly_saved):
+        practice_paper_quiz = bool(practice_paper_return and needs_quiz)
+        if paper_only or practice_paper_quiz:
             qp["paper"] = 1
         if reconnect_label:
             flash(
@@ -1094,7 +1103,7 @@ def snaptrade_callback():
                 "data now.",
                 "success",
             )
-        elif paper_only or (practice_return and needs_quiz and newly_saved):
+        elif paper_only or practice_paper_quiz:
             flash("Paper account connected.", "success")
         elif recovery_existing:
             flash(
