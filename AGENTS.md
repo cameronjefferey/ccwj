@@ -1682,7 +1682,9 @@ quantity is cumulative opens-minus-closes lifted back to zero at each flat
 or over-close, and remaining basis is opening cash scaled by the product of
 the retain ratios inside the episode (`exp` of a running `ln`). A same-day
 reopen that lands exactly when prior quantity is flat starts the next
-episode. The latest close still absorbs the residual versus
+episode. If that day's closes cross the flat boundary, the carried close
+and the re-opened close are separate basis events even though their realized
+P&L is reported as one daily increment. The latest close still absorbs the residual versus
 `int_option_contracts.realized_pnl`. See "No `WITH RECURSIVE`" under
 Architectural Principles — dbt's unit-test wrapper makes a recursive CTE
 fail the warehouse build.
