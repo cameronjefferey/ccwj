@@ -420,7 +420,7 @@ def _empty_summary_frame():
     ])
 
 
-def _render_with_book(book, accounts):
+def _render_with_book(book, accounts, path="/positions"):
     """Drive /positions with the given fixture book and auth account
     list. Returns the rendered HTML."""
     from app import app
@@ -443,7 +443,7 @@ def _render_with_book(book, accounts):
          patch.object(routes, "is_admin", lambda u: False), \
          patch.object(routes, "get_bigquery_client", lambda: _StubClient()):
         with app.test_client() as c:
-            r = c.get("/positions")
+            r = c.get(path)
     assert r.status_code == 200, r.data[:300]
     return r.data.decode()
 
@@ -495,6 +495,53 @@ def test_empty_account_with_partial_schema_does_not_500():
     """
     html = _render_with_book(pd.DataFrame(columns=["account"]), accounts=["Roth"])
     assert "No positions to show yet" in html
+    assert "Something went wrong" not in html
+
+
+def test_open_rows_with_null_avg_pnl_do_not_500():
+    """An open strategy has no closed-trade average. The cell used to
+    compare that None with ``>= 0`` and the whole page 500'd."""
+    row = _summary_row(
+        symbol="OPEN", strategy="Covered Call", status="Open",
+        total_pnl=120.0, realized_pnl=0.0, unrealized_pnl=120.0,
+        num_individual_trades=1, num_winners=0, num_losers=0,
+    )
+    row["avg_pnl_per_trade"] = None
+    html = _render_with_book(pd.DataFrame([row]), accounts=["Cameron Investment"])
+    assert "OPEN" in html
+    assert "Something went wrong" not in html
+
+
+def test_null_strategy_does_not_break_the_symbol_join():
+    """A null strategy next to a named one must not crash the symbol
+    rollup's ``sorted`` join, and must not be printed as the word None."""
+    named = _summary_row(
+        symbol="MIX", strategy="Covered Call", status="Open",
+        total_pnl=10.0, realized_pnl=0.0, unrealized_pnl=10.0,
+        num_individual_trades=1, num_winners=0, num_losers=0,
+    )
+    blank = _summary_row(
+        symbol="MIX", strategy=None, status="Open",
+        total_pnl=5.0, realized_pnl=0.0, unrealized_pnl=5.0,
+        num_individual_trades=1, num_winners=0, num_losers=0,
+    )
+    html = _render_with_book(
+        pd.DataFrame([named, blank]), accounts=["Cameron Investment"],
+    )
+    assert "MIX" in html
+    assert "Covered Call" in html
+    assert ">None<" not in html
+    assert "Something went wrong" not in html
+
+
+def test_bad_page_param_does_not_500():
+    """``?page=nope`` is not an integer. It used to raise before the query."""
+    html = _render_with_book(
+        pd.DataFrame([_summary_row(symbol="PLTR", status="Open")]),
+        accounts=["Cameron Investment"],
+        path="/positions?page=nope",
+    )
+    assert "PLTR" in html
     assert "Something went wrong" not in html
 
 

@@ -536,6 +536,37 @@ def _accounts_in_view(
     return labels
 
 
+def _joined_strategy_names(values) -> str:
+    """Comma-separated strategy labels for one symbol.
+
+    A null strategy is a real warehouse row (an open lot the classifier
+    has not named). Sorting that None next to a string raises, and the
+    symbol table never renders.
+    """
+    names = []
+    seen = set()
+    series = values.dropna() if hasattr(values, "dropna") else values
+    unique = series.unique() if hasattr(series, "unique") else series
+    for value in unique:
+        text = str(value).strip()
+        if not text or text.lower() in {"nan", "none", "<na>"}:
+            continue
+        if text not in seen:
+            seen.add(text)
+            names.append(text)
+    return ", ".join(sorted(names))
+
+
+def _requested_page() -> int:
+    """1-based page from ``?page=``. A missing or non-integer value is page 1."""
+    raw = request.args.get("page", "1")
+    try:
+        page = int(str(raw).strip() or "1")
+    except (TypeError, ValueError):
+        return 1
+    return page if page >= 1 else 1
+
+
 def _strategy_chart_rows(filtered):
     """Per-strategy stacked bars: realized (incl. dividends) vs unrealized.
 
@@ -978,7 +1009,7 @@ def positions():
     selected_end_date = request.args.get("end_date", "")
     # User-defined leg tag filter (Postgres). Normalized to match stored tags.
     selected_tag = (request.args.get("tag", "") or "").strip().lower()
-    page = max(1, int(request.args.get("page", 1) or 1))
+    page = _requested_page()
     sort_key = (request.args.get("sort") or "total_return").strip()
     sort_dir = (request.args.get("dir") or "desc").strip().lower()
 
@@ -1219,7 +1250,7 @@ def positions():
             num_winners=("num_winners", "sum"),
             num_losers=("num_losers", "sum"),
             num_strategies=("strategy", "nunique"),
-            strategies=("strategy", lambda x: ", ".join(sorted(x.unique()))),
+            strategies=("strategy", _joined_strategy_names),
         )
         if "sector" in filtered.columns:
             agg_kwargs["sector"] = ("sector", "first")
