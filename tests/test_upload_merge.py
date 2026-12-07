@@ -2149,6 +2149,47 @@ def test_removed_snaptrade_account_cannot_restore_purged_history(monkeypatch):
     assert store.files == {}
 
 
+def test_removed_csv_tenant_cannot_restore_purged_history(monkeypatch):
+    """A parsed upload waiting behind deletion must re-check ownership."""
+    store = _FakeSeedStore()
+    _install_store(monkeypatch, store)
+    lock_depths = []
+
+    def _ownership_after_lock(*_args):
+        lock_depths.append(getattr(_upload._seed_write_lock_state, "depth", 0))
+        return False
+
+    monkeypatch.setattr(
+        _upload, "_tenant_write_target_owned", _ownership_after_lock,
+    )
+    parsed_history = pd.DataFrame([
+        _row(
+            "Schwab Account", 9, "01/04/2025", "Buy", "MSFT",
+            1, 400.0, -400.0, tenant_id=TENANT_SCHWAB_5989,
+        ),
+    ])
+
+    ok, err, history_rows, current_rows, marker, no_changes = (
+        _upload.merge_and_push_seeds(
+            "Schwab Account",
+            parsed_history,
+            None,
+            commit_message="late CSV upload after deletion",
+            user_id=9,
+            tenant_id=TENANT_SCHWAB_5989,
+            verify_tenant_owner=True,
+        )
+    )
+
+    assert not ok
+    assert err == "The selected account no longer exists."
+    assert (history_rows, current_rows, marker, no_changes) == (
+        0, 0, None, False,
+    )
+    assert lock_depths == [1]
+    assert store.files == {}
+
+
 def test_deferred_removed_snaptrade_account_cannot_restore_history(monkeypatch):
     """The nightly batch applies the same deletion fence to history-only rows."""
     store = _FakeSeedStore()
