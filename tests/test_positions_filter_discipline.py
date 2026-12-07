@@ -456,6 +456,48 @@ def test_zero_auth_accounts_shows_onboarding_copy():
     assert "No accounts linked yet" in html
 
 
+def test_unconnected_account_does_not_500_when_warehouse_is_down():
+    """A user with no linked account must see the connect copy.
+
+    Skipping the broker step lands them on Positions. Building the
+    BigQuery client, or running the empty ``AND 1 = 0`` read, must not
+    turn that page into the styled 500.
+    """
+    from app import app
+    import app.positions_page as routes
+
+    user = _stub_user(user_id=99)
+
+    def _boom():
+        raise RuntimeError("bq credentials missing")
+
+    with patch.object(routes, "current_user", user), \
+         patch("flask_login.utils._get_user", lambda: user), \
+         patch.object(routes, "_redirect_if_no_accounts", lambda: None), \
+         patch.object(routes, "_user_account_list", lambda: []), \
+         patch.object(routes, "_tenants_for_scope", lambda *_a, **_k: []), \
+         patch.object(routes, "is_admin", lambda u: False), \
+         patch.object(routes, "get_bigquery_client", _boom):
+        with app.test_client() as c:
+            r = c.get("/positions")
+    assert r.status_code == 200, r.data[:400]
+    html = r.data.decode()
+    assert "No accounts linked yet" in html
+    assert "Something went wrong" not in html
+
+
+def test_empty_account_with_partial_schema_does_not_500():
+    """An empty result that still names ``account`` and nothing else.
+
+    ``_positions_frame_or_blank`` used to keep that frame because the
+    account column was present, then ``df["strategy"]`` raised and the
+    page was the styled 500.
+    """
+    html = _render_with_book(pd.DataFrame(columns=["account"]), accounts=["Roth"])
+    assert "No positions to show yet" in html
+    assert "Something went wrong" not in html
+
+
 def test_columnless_empty_book_does_not_500():
     """A schemaless empty frame must not KeyError on ``df["account"]``.
 

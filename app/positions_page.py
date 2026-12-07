@@ -906,12 +906,24 @@ def _blank_positions_frame():
 
 
 def _positions_frame_or_blank(df):
-    """Keep a real result. Replace None or a column-less empty frame."""
+    """Keep a real result. Replace None or an empty frame missing columns.
+
+    A successful empty BigQuery result has the full ``SELECT`` schema.
+    A failed read that does not raise, and an empty frame that only
+    kept ``account``, do not. Reading ``strategy`` or ``num_winners``
+    on that frame is a 500. An empty or unconnected book should show
+    the empty-state copy instead.
+    """
+    required = (
+        "account", "strategy", "symbol", "status",
+        "num_winners", "num_losers", "num_individual_trades",
+        "total_premium_received",
+    )
     if df is None or not hasattr(df, "columns"):
         return _blank_positions_frame()
+    if getattr(df, "empty", True) and any(col not in df.columns for col in required):
+        return _blank_positions_frame()
     if "account" not in df.columns:
-        if getattr(df, "empty", True):
-            return _blank_positions_frame()
         out = df.copy()
         out["account"] = pd.NA
         for col in (
@@ -935,8 +947,16 @@ def positions():
     # Scope first so a private-from-admin ?tenant= URL 404s before BigQuery.
     selected_account = request.args.get("account", "")
     tenant_ids = _tenants_for_scope(selected_account)
-    client = get_bigquery_client()
     user_accounts = _user_account_list()
+    # No linked account (and the onboarding redirect was skipped). The
+    # page is the connect-your-broker empty state. Do not construct a
+    # BigQuery client or run ``AND 1 = 0`` — a credential or query
+    # failure there is a styled 500 on a page that has nothing to load.
+    no_linked_book = (
+        not is_admin(getattr(current_user, "username", None))
+        and not tenant_ids
+        and not user_accounts
+    )
 
     # ------------------------------------------------------------------
     # 1. Read filter params
@@ -969,30 +989,35 @@ def positions():
     # ------------------------------------------------------------------
     # 2. Query BigQuery
     # ------------------------------------------------------------------
-    try:
-        if date_filtered:
-            # Fill open boundaries with wide defaults
-            effective_start = start_date or date(2000, 1, 1)
-            effective_end = end_date or date.today()
-            job_config = bigquery.QueryJobConfig(
-                query_parameters=[
-                    bigquery.ScalarQueryParameter("start_date", "DATE", effective_start),
-                    bigquery.ScalarQueryParameter("end_date", "DATE", effective_end),
-                ]
-            )
-            df = cached_query_df(client, DATE_FILTERED_QUERY.format(tenant_filter=tenant_filter), job_config=job_config)
-        else:
-            df = cached_query_df(client, DEFAULT_QUERY.format(tenant_filter=tenant_filter))
-    except Exception as exc:
-        ctx = dict(ERROR_DEFAULTS)
-        ctx["error"] = str(exc)
-        # Even on error, pass the auth account list so the hero can render
-        # the right "you have N accounts but couldn't load data" message
-        # rather than the generic "no accounts linked" copy.
-        ctx["user_accounts"] = user_accounts
-        ctx["view_accounts"] = list(user_accounts) if user_accounts else []
-        ctx["title"] = "Positions"
-        return render_template("positions.html", **ctx)
+    client = None
+    if no_linked_book:
+        df = _blank_positions_frame()
+    else:
+        try:
+            client = get_bigquery_client()
+            if date_filtered:
+                # Fill open boundaries with wide defaults
+                effective_start = start_date or date(2000, 1, 1)
+                effective_end = end_date or date.today()
+                job_config = bigquery.QueryJobConfig(
+                    query_parameters=[
+                        bigquery.ScalarQueryParameter("start_date", "DATE", effective_start),
+                        bigquery.ScalarQueryParameter("end_date", "DATE", effective_end),
+                    ]
+                )
+                df = cached_query_df(client, DATE_FILTERED_QUERY.format(tenant_filter=tenant_filter), job_config=job_config)
+            else:
+                df = cached_query_df(client, DEFAULT_QUERY.format(tenant_filter=tenant_filter))
+        except Exception as exc:
+            ctx = dict(ERROR_DEFAULTS)
+            ctx["error"] = str(exc)
+            # Even on error, pass the auth account list so the hero can render
+            # the right "you have N accounts but couldn't load data" message
+            # rather than the generic "no accounts linked" copy.
+            ctx["user_accounts"] = user_accounts
+            ctx["view_accounts"] = list(user_accounts) if user_accounts else []
+            ctx["title"] = "Positions"
+            return render_template("positions.html", **ctx)
 
     # ------------------------------------------------------------------
     # 3. Tenant-scope BEFORE any aggregation or coercion
