@@ -773,8 +773,9 @@ close_state as (
 
 allocatable_close_state as (
     -- A broker window can begin with a close whose opening fill is absent.
-    -- Skip those basis-less rows, but number the later allocatable closes
-    -- contiguously so the basis window still walks them in close order.
+    -- The basis walk cannot allocate missing opening cash, so number only
+    -- the later allocatable closes contiguously.  The basis-less close cash
+    -- is still emitted below on its actual date.
     select
         *,
         row_number() over (
@@ -969,6 +970,25 @@ multi_close_raw as (
     from close_basis_walk walk
     where walk.close_date_count > 1
     group by 1, 2, 3, 4, 5, 6
+
+    union all
+
+    -- A close can predate the broker's available opening history.  Its
+    -- opening basis is unknowable, but its closing cash is known.  Keep that
+    -- cash on the close session instead of moving it into a later episode's
+    -- final reconciliation row.  A basis-less close never crosses a flat
+    -- boundary (that needs prior opened quantity), so it is one event.
+    select
+        s.tenant_id,
+        s.account,
+        s.user_id,
+        s.trade_symbol,
+        s.close_event_date,
+        s.close_date_count,
+        s.closing_cash as raw_increment
+    from close_state s
+    where s.close_date_count > 1
+      and s.opened_qty_to_date <= 0
 ),
 
 multi_close_reconciled as (
@@ -1027,7 +1047,6 @@ realized_close as (
             and (s.user_id is not distinct from c.user_id)
             and s.trade_symbol = c.trade_symbol
             and s.close_date_count > 1
-            and s.opened_qty_to_date > 0
       )
 ),
 

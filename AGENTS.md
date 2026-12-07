@@ -1690,7 +1690,9 @@ or reopened quantity. A reused OCC therefore emits zero open-option MTM on
 proven-flat dates and after a reopen with no new mark, rather than carrying a
 prior episode's value on top of realized P&L. A tape whose first event date
 contains a close fails open to snapshot evidence rather than treating
-incomplete quantity history as proof of flatness. The latest
+incomplete quantity history as proof of flatness. When a close predates the broker's available opening history, its
+known closing cash stays on that close date (with no invented opening basis)
+instead of being shifted onto a later episode. The latest
 close still absorbs the residual versus
 `int_option_contracts.realized_pnl`. See "No `WITH RECURSIVE`" under
 Architectural Principles — dbt's unit-test wrapper makes a recursive CTE
