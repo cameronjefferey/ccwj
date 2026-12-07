@@ -1682,7 +1682,9 @@ quantity is cumulative opens-minus-closes lifted back to zero at each flat
 or over-close, and remaining basis is opening cash scaled by the product of
 the retain ratios inside the episode (`exp` of a running `ln`). A same-day
 reopen that lands exactly when prior quantity is flat starts the next
-episode. MTM starts a new valuation epoch on every quantity-changing fill:
+episode. If that day's closes cross the flat boundary, the carried close
+and the re-opened close are separate basis events even though their realized
+P&L is reported as one daily increment. MTM starts a new valuation epoch on every quantity-changing fill:
 until a fresh EOD snapshot arrives, an old mark cannot describe the scaled
 or reopened quantity. A reused OCC therefore emits zero open-option MTM on
 proven-flat dates and after a reopen with no new mark, rather than carrying a
