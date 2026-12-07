@@ -8,6 +8,7 @@ the gross premium on the short leg alone.
 from __future__ import annotations
 
 from datetime import date
+import math
 
 from app.option_formatting import parse_occ
 
@@ -73,6 +74,11 @@ def apply_spread_collected(df):
 def _unit_key(row) -> tuple:
     strategy = row.get("strategy")
     if strategy in SPREAD_STRATEGIES:
+        try:
+            raw_quantity = abs(float(row.get("quantity") or 0))
+            quantity = round(raw_quantity, 9) if math.isfinite(raw_quantity) else 0.0
+        except (TypeError, ValueError):
+            quantity = 0.0
         return (
             "spread",
             str(row.get("tenant_id") or ""),
@@ -83,6 +89,7 @@ def _unit_key(row) -> tuple:
             str(row.get("open_date") or "")[:10],
             str(row.get("option_expiry") or "")[:10],
             str(row.get("lot_id") or ""),
+            quantity,
         )
     return ("leg", id(row))
 
@@ -1081,8 +1088,9 @@ def _pair_structures(calls, puts):
     counts differ. Leftovers stay their own results.
     """
     unused = set(range(len(puts)))
+    paired_calls = set()
     pairs = []
-    for call in calls:
+    for call_index, call in enumerate(calls):
         if not unused:
             break
         try:
@@ -1090,20 +1098,26 @@ def _pair_structures(calls, puts):
         except (TypeError, ValueError):
             call_qty = 0.0
 
-        def _key(index, _qty=call_qty):
+        same_size = []
+        for index in unused:
             try:
                 put_qty = abs(float(puts[index].get("quantity") or 0))
             except (TypeError, ValueError):
                 put_qty = 0.0
-            gap = 0 if abs(put_qty - _qty) < 1e-6 else 1
-            return (gap, index)
+            if abs(put_qty - call_qty) < 1e-6:
+                same_size.append(index)
 
-        match = min(unused, key=_key)
+        if not same_size:
+            continue
+        match = min(same_size)
         unused.remove(match)
+        paired_calls.add(call_index)
         pairs.append((call, puts[match]))
     leftover = [puts[index] for index in sorted(unused)]
-    if len(calls) > len(pairs):
-        leftover.extend(calls[len(pairs):])
+    leftover.extend(
+        call for index, call in enumerate(calls)
+        if index not in paired_calls
+    )
     return pairs, leftover
 
 
