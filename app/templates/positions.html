@@ -1073,8 +1073,8 @@
                         <td data-label="W/L" data-val="{{ row.num_winners }}">
                             <span class="pos-wl-pair"><span class="text-positive">{{ row.num_winners | int }}</span> / <span class="text-negative">{{ row.num_losers | int }}</span></span>
                         </td>
-                        <td data-label="Avg P&amp;L" data-val="{{ row.avg_pnl_per_trade }}"
-                            class="pos-money {{ 'text-positive' if row.avg_pnl_per_trade >= 0 else 'text-negative' }}">
+                        <td data-label="Avg P&amp;L" data-val="{{ row.avg_pnl_per_trade if row.avg_pnl_per_trade is not none else '' }}"
+                            class="pos-money {% if row.avg_pnl_per_trade is not none and row.avg_pnl_per_trade >= 0 %}text-positive{% elif row.avg_pnl_per_trade is not none %}text-negative{% endif %}">
                             {{ money(row.avg_pnl_per_trade) }}
                         </td>
                         <td data-label="Avg days" data-val="{{ row.avg_days_in_trade }}">{% if (row.num_individual_trades or 0)|int == 0 %}—{% elif row.avg_days_in_trade is not none %}{{ "{:,.0f}".format(row.avg_days_in_trade) }}{% else %}—{% endif %}</td>

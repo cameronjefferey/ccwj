@@ -695,9 +695,39 @@ open_state_at_close as (
         cr.cumulative_closed_qty
 ),
 
-close_state as (
+close_state_base as (
     select
         *,
+        cumulative_closed_qty - closed_qty as prior_cumulative_closed_qty,
+        -- A close can flatten the quantity carried into the day, then consume
+        -- part of a same-day reopen. Keep those as two basis events. Pooling
+        -- both episodes would average the old and new premiums together and
+        -- shift realized P&L between this date and the next close.
+        same_day_opened_qty > 0
+        and prior_opened_qty
+            - (cumulative_closed_qty - closed_qty) > 1e-9
+        and cumulative_closed_qty - prior_opened_qty > 1e-9
+            as crosses_prior_flat_boundary
+    from open_state_at_close
+),
+
+close_state as (
+    select
+        tenant_id,
+        account,
+        user_id,
+        trade_symbol,
+        close_event_date,
+        case
+            when crosses_prior_flat_boundary
+            then prior_opened_qty - prior_cumulative_closed_qty
+            else closed_qty
+        end as closed_qty,
+        case
+            when crosses_prior_flat_boundary then 0.0
+            else closing_cash
+        end as closing_cash,
+        close_date_count,
         -- stg_history has a date but no reliable intraday fill order. At an
         -- exact flat boundary, a same-day open is the next episode (close,
         -- then reopen), not basis for the episode that just closed. This is
@@ -705,29 +735,52 @@ close_state as (
         -- shifted onto the earlier close. A first-day round trip still needs
         -- its same-day open because cumulative closes exceed prior opens.
         case
+            when crosses_prior_flat_boundary
+            then prior_opened_qty
             when same_day_opened_qty > 0
              and abs(cumulative_closed_qty - prior_opened_qty) <= 1e-9
             then prior_opened_qty
             else prior_opened_qty + same_day_opened_qty
         end as opened_qty_to_date,
         case
+            when crosses_prior_flat_boundary
+            then prior_opening_cash
             when same_day_opened_qty > 0
              and abs(cumulative_closed_qty - prior_opened_qty) <= 1e-9
             then prior_opening_cash
             else prior_opening_cash + same_day_opening_cash
-        end as opening_cash_to_date
-    from open_state_at_close
+        end as opening_cash_to_date,
+        1 as close_event_seq
+    from close_state_base
+
+    union all
+
+    select
+        tenant_id,
+        account,
+        user_id,
+        trade_symbol,
+        close_event_date,
+        cumulative_closed_qty - prior_opened_qty as closed_qty,
+        closing_cash,
+        close_date_count,
+        prior_opened_qty + same_day_opened_qty as opened_qty_to_date,
+        prior_opening_cash + same_day_opening_cash as opening_cash_to_date,
+        2 as close_event_seq
+    from close_state_base
+    where crosses_prior_flat_boundary
 ),
 
 allocatable_close_state as (
     -- A broker window can begin with a close whose opening fill is absent.
-    -- Skip those basis-less rows, but number the later allocatable closes
-    -- contiguously so the basis window still walks them in close order.
+    -- The basis walk cannot allocate missing opening cash, so number only
+    -- the later allocatable closes contiguously.  The basis-less close cash
+    -- is still emitted below on its actual date.
     select
         *,
         row_number() over (
             partition by tenant_id, account, user_id, trade_symbol
-            order by close_event_date
+            order by close_event_date, close_event_seq
         ) as basis_event_num
     from close_state
     where opened_qty_to_date > 0
@@ -907,10 +960,35 @@ close_basis_walk as (
 
 multi_close_raw as (
     select
-        walk.*,
-        walk.closing_cash + walk.allocated_opening_cash as raw_increment
+        walk.tenant_id,
+        walk.account,
+        walk.user_id,
+        walk.trade_symbol,
+        walk.close_event_date,
+        walk.close_date_count,
+        sum(walk.closing_cash + walk.allocated_opening_cash) as raw_increment
     from close_basis_walk walk
     where walk.close_date_count > 1
+    group by 1, 2, 3, 4, 5, 6
+
+    union all
+
+    -- A close can predate the broker's available opening history.  Its
+    -- opening basis is unknowable, but its closing cash is known.  Keep that
+    -- cash on the close session instead of moving it into a later episode's
+    -- final reconciliation row.  A basis-less close never crosses a flat
+    -- boundary (that needs prior opened quantity), so it is one event.
+    select
+        s.tenant_id,
+        s.account,
+        s.user_id,
+        s.trade_symbol,
+        s.close_event_date,
+        s.close_date_count,
+        s.closing_cash as raw_increment
+    from close_state s
+    where s.close_date_count > 1
+      and s.opened_qty_to_date <= 0
 ),
 
 multi_close_reconciled as (
@@ -969,7 +1047,6 @@ realized_close as (
             and (s.user_id is not distinct from c.user_id)
             and s.trade_symbol = c.trade_symbol
             and s.close_date_count > 1
-            and s.opened_qty_to_date > 0
       )
 ),
 
