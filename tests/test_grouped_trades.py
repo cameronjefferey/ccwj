@@ -341,6 +341,48 @@ def test_uneven_iron_condor_stays_two_spreads():
     assert winners == 2 and losers == 0
 
 
+def test_same_size_iron_condors_ignore_warehouse_row_order():
+    rows = [
+        leg(strategy="Iron Condor", direction="Sold", symbol="SPX",
+            trade_symbol=occ("SPXW", "270115", "C", 5000), total_pnl=200,
+            open_date="2027-01-11", close_date="2027-01-15"),
+        leg(strategy="Iron Condor", direction="Bought", symbol="SPX",
+            trade_symbol=occ("SPXW", "270115", "C", 5010), total_pnl=-100,
+            open_date="2027-01-11", close_date="2027-01-15"),
+        leg(strategy="Iron Condor", direction="Sold", symbol="SPX",
+            trade_symbol=occ("SPXW", "270115", "C", 5020), total_pnl=100,
+            open_date="2027-01-11", close_date="2027-01-15"),
+        leg(strategy="Iron Condor", direction="Bought", symbol="SPX",
+            trade_symbol=occ("SPXW", "270115", "C", 5030), total_pnl=-200,
+            open_date="2027-01-11", close_date="2027-01-15"),
+        leg(strategy="Iron Condor", direction="Sold", symbol="SPX",
+            trade_symbol=occ("SPXW", "270115", "P", 4900), total_pnl=200,
+            open_date="2027-01-11", close_date="2027-01-15"),
+        leg(strategy="Iron Condor", direction="Bought", symbol="SPX",
+            trade_symbol=occ("SPXW", "270115", "P", 4890), total_pnl=-100,
+            open_date="2027-01-11", close_date="2027-01-15"),
+        leg(strategy="Iron Condor", direction="Sold", symbol="SPX",
+            trade_symbol=occ("SPXW", "270115", "P", 4880), total_pnl=100,
+            open_date="2027-01-11", close_date="2027-01-15"),
+        leg(strategy="Iron Condor", direction="Bought", symbol="SPX",
+            trade_symbol=occ("SPXW", "270115", "P", 4870), total_pnl=-200,
+            open_date="2027-01-11", close_date="2027-01-15"),
+    ]
+
+    def outcomes(source):
+        return sorted(
+            (unit["pnl"], unit["num_winners"], unit["num_losers"])
+            for unit in group_book_trades(source)
+            if unit["counts_as_trade"]
+        )
+
+    reordered = rows[:4] + rows[6:] + rows[4:6]
+    assert outcomes(rows) == outcomes(reordered) == [
+        (-200.0, 0, 1),
+        (200.0, 1, 0),
+    ]
+
+
 def test_strangle_pairs_the_call_and_the_put():
     units = group_book_trades([
         leg(strategy="Strangle", direction="Sold",

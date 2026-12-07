@@ -598,6 +598,35 @@ def test_contract_record_pairing_is_independent_of_fill_row_order():
     }
 
 
+def test_contract_record_condor_pairing_ignores_call_put_row_order():
+    day = date(2027, 1, 11)
+    expiry = date(2027, 1, 15)
+    contracts = [
+        ("C", 5000, "option_sell_to_open", 200),
+        ("C", 5010, "option_buy_to_open", -100),
+        ("C", 5020, "option_sell_to_open", 100),
+        ("C", 5030, "option_buy_to_open", -200),
+        ("P", 4900, "option_sell_to_open", 200),
+        ("P", 4890, "option_buy_to_open", -100),
+        ("P", 4880, "option_sell_to_open", 100),
+        ("P", 4870, "option_buy_to_open", -200),
+    ]
+    legs = []
+    for cp, strike, action, amount in contracts:
+        symbol = _occ("SPXW", "270115", cp, strike)
+        legs.append([
+            _fill(day, "SPX", action, symbol, 1, amount),
+            _fill(expiry, "SPX", "option_expired", symbol, 1, 0),
+        ])
+
+    ordered = option_record_from_fills([fill for leg in legs for fill in leg])
+    reordered = option_record_from_fills(
+        [fill for index in (0, 1, 2, 3, 6, 7, 4, 5) for fill in legs[index]]
+    )
+    expected = {"winners": 1, "losers": 1, "zeros": 0, "decided": 2}
+    assert ordered == reordered == expected
+
+
 def test_profile_contract_record_comes_from_fills_not_per_leg_fingerprint():
     from tests.test_trader_story import _BOOK_SUMMARY, _BOOK_TRADES, _book
     novel = compose_novel(_book(), _BOOK_TRADES)
