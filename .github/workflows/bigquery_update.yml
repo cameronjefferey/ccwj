@@ -166,6 +166,12 @@ jobs:
         # Uses the same DBT_KEYFILE_JSON credential as the dbt steps above
         # via google-github-actions/auth (GOOGLE_APPLICATION_CREDENTIALS
         # is exported into the runner env).  No new secrets needed.
+        # Cost: CREATE MODEL (k-means) is billed at the BQML rate, far above
+        # normal query bytes, and sync-driven dispatches run this job 4-7
+        # times a day. The anomaly views score new rows at query time
+        # against the existing model, so retrain once a night (schedule)
+        # and on code pushes, not after every sync.
+        if: github.event_name != 'workflow_dispatch'
         run: python scripts/train_bqml.py
 
       # Reporting is close-based: warehouse data only changes when THIS

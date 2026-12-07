@@ -729,6 +729,11 @@ def test_one_account_load_failure_still_publishes_the_rest(
     monkeypatch.setattr(_upload, "_commit_git_paths", _commit)
     monkeypatch.setattr(_upload, "add_account_for_user", lambda *a, **k: None)
     monkeypatch.setattr(_upload, "record_upload", lambda *a, **k: None)
+    # #355 drops rows for accounts that no longer exist in Postgres. These
+    # accounts are faked in memory, so treat them as still connected.
+    monkeypatch.setattr(
+        _upload, "_snaptrade_write_target_exists", lambda *_a: True,
+    )
     monkeypatch.setattr(
         _upload, "merge_and_push_seeds_batch", _REAL_BATCH,
     )
