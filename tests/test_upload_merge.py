@@ -1717,8 +1717,31 @@ def test_commit_git_paths_write_failure_fails_closed(monkeypatch):
     ok, err, sha, no_changes = _upload._commit_git_paths(
         [("dbt/seeds/x.csv", "new\n")], "msg",
     )
-    assert ok is False and "load job failed" in err
+    assert ok is False and err.startswith("seed rollback failed:")
+    assert "load job failed" in err
     assert sha is None and no_changes is False
+
+
+def test_commit_git_paths_prewrite_read_failure_never_writes(monkeypatch):
+    """Without a rollback image, a multi-table write must fail closed."""
+    def _read_failed(_path):
+        raise _upload.SeedFetchError("BigQuery raw seed read failed")
+
+    def _must_not_run(*_args, **_kwargs):
+        raise AssertionError("must not write or dispatch without rollback image")
+
+    monkeypatch.setattr(_upload, "_get_file_content", _read_failed)
+    monkeypatch.setattr(_upload, "_seed_store_write", _must_not_run)
+    monkeypatch.setattr(_upload, "_dispatch_warehouse_rebuild", _must_not_run)
+
+    ok, err, marker, no_changes = _upload._commit_git_paths(
+        [(_upload.HISTORY_PATH, "Symbol\nNVDA\n")],
+        "unsafe without baseline",
+    )
+
+    assert ok is False
+    assert "BigQuery read" in err
+    assert marker is None and no_changes is False
 
 
 # ---------------------------------------------------------------------------
@@ -2314,6 +2337,60 @@ def test_batch_push_is_byte_identical_to_sequential_pushes(monkeypatch):
         assert batch_store.files[path] == seq_store.files[path], (
             f"batched seed for {path} diverged from sequential result"
         )
+
+
+def test_failed_multi_table_write_restores_prewrite_raw_tables(monkeypatch):
+    """A later-table load failure must not leave earlier tables updated.
+
+    The cron isolates a failed account by retrying smaller subsets. Without
+    this rollback, those retries read the partially-written history table,
+    preserve the failed account's new rows, and dispatch dbt over a book whose
+    history/current/balance snapshots came from different sync attempts.
+    """
+    store = {
+        _upload.HISTORY_PATH: "Symbol\nAAPL\n",
+        _upload.CURRENT_PATH: "Symbol\nAAPL\n",
+    }
+    baseline = dict(store)
+    writes = 0
+
+    monkeypatch.setattr(
+        _upload, "_get_file_content", lambda path: store.get(path),
+    )
+
+    def _write(path_contents):
+        nonlocal writes
+        writes += 1
+        rows = list(path_contents)
+        if writes == 1:
+            # BigQuery commits this first table, then rejects the next load.
+            path, content = rows[0]
+            store[path] = content
+            raise _upload.SeedStoreError(
+                "BigQuery load into current_positions failed"
+            )
+        store.update(dict(rows))
+
+    monkeypatch.setattr(_upload, "_seed_store_write", _write)
+    monkeypatch.setattr(
+        _upload,
+        "_dispatch_warehouse_rebuild",
+        lambda _reason: pytest.fail("failed write must not dispatch"),
+    )
+
+    ok, err, marker, no_changes = _upload._commit_git_paths(
+        [
+            (_upload.HISTORY_PATH, "Symbol\nNVDA\n"),
+            (_upload.CURRENT_PATH, "Symbol\nNVDA\n"),
+        ],
+        "failing multi-table update",
+    )
+
+    assert ok is False
+    assert "current_positions" in err
+    assert marker is None and no_changes is False
+    assert writes == 2
+    assert store == baseline
 
 
 def test_batch_push_preserves_every_tenant(monkeypatch):

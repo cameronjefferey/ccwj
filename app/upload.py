@@ -2036,8 +2036,8 @@ def _dispatch_warehouse_rebuild(reason):
 
 def _commit_git_paths(path_contents, message):
     """
-    Atomically replace the raw seed tables in the BigQuery store, then
-    dispatch a warehouse rebuild.
+    Replace the raw seed tables in the BigQuery store, then dispatch a
+    warehouse rebuild.
     path_contents: list of (seed_path, CSV text).
     Returns (success, error_message, build_marker or None, no_changes).
     ``no_changes=True`` means every seed already matched the store, so NO
@@ -2046,27 +2046,60 @@ def _commit_git_paths(path_contents, message):
     slot that used to carry the GitHub commit SHA).
 
     Name kept from the GitHub-storage era — it is the write half of the
-    storage seam that the merge tests stub.
+    storage seam that the merge tests stub. Callers hold ``seed_write_lock``
+    across the pre-write image, write, and any rollback.
     """
     if not path_contents:
         return True, None, None, False
 
-    # No-op guard — skip the write (and the dbt build it would trigger) when
-    # nothing actually changed. Never let this optimization block a real
-    # write: any error in the check falls through to the normal write path.
+    # Capture an exact rollback image before writing. BigQuery makes each
+    # WRITE_TRUNCATE atomic, but not a sequence of three table loads. Without
+    # this image, a later-table failure can leave history/current/balances from
+    # different sync attempts; a smaller-subset retry then preserves those
+    # partial rows and can dispatch dbt over them.
+    original_contents = []
+    changed = False
     try:
-        if _seed_contents_unchanged(path_contents):
-            return True, None, None, True
+        for path, content in path_contents:
+            current = _get_file_content(path)
+            changed = changed or current is None or current != content
+            if current is None:
+                # Missing is semantically an empty seed. A header-only table
+                # is the reversible image if this first-ever batch partially
+                # creates one table before a later load fails.
+                header = str(content or "").partition("\n")[0]
+                current = f"{header}\n" if header else ""
+            original_contents.append((path, current))
     except Exception as exc:
-        app.logger.warning(
-            "seed no-op check failed (%s) — falling through to a normal "
-            "write, which may trigger an avoidable rebuild.", exc,
+        safe_error = redact_sync_log(exc)[:500] or "seed pre-write read failed"
+        log_sync_failure("seed_read", exc=exc)
+        return (
+            False,
+            f"BigQuery read before seed write failed: {safe_error}",
+            None,
+            False,
         )
+    if not changed:
+        return True, None, None, True
 
     try:
         _seed_store_write(path_contents)
-    except SeedStoreError as exc:
-        return False, str(exc), None, False
+    except Exception as exc:
+        try:
+            _seed_store_write(original_contents)
+        except Exception as rollback_exc:
+            safe_rollback = (
+                redact_sync_log(rollback_exc)[:500]
+                or "raw seed rollback failed"
+            )
+            log_sync_failure("seed_write", exc=rollback_exc)
+            return (
+                False,
+                f"seed rollback failed: {safe_rollback}",
+                None,
+                False,
+            )
+        return False, redact_sync_log(exc)[:500], None, False
 
     marker = _dispatch_warehouse_rebuild(message)
     return True, None, marker, False
@@ -2808,8 +2841,6 @@ def merge_and_push_seeds_batch(entries, *, commit_message, skipped=None):
     try:
         ok, err, head_sha, no_changes = _commit_git_paths(path_contents, commit_message)
         if not ok:
-            # Do not write a partial book. The cron retries smaller
-            # subsets so one unloadable account does not drop the rest.
             safe_error = redact_sync_log(err)[:500] or "Seed store write failed."
             log_sync_failure("seed_write", detail=safe_error)
             return False, safe_error, None, False, 0

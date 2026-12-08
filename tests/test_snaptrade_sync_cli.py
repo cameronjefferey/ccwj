@@ -655,6 +655,39 @@ def test_shared_seed_read_failure_does_not_publish_a_partial(
     assert "batched push FAILED" in captured.out + captured.err
 
 
+def test_seed_rollback_failure_does_not_retry_subsets(
+    _wire, monkeypatch, capsys,
+):
+    """An incomplete rollback leaves the shared store unsafe for isolation.
+
+    Retrying one account at a time could preserve partially-written rows from
+    the failed combined attempt and then dispatch a warehouse rebuild.
+    """
+    rows = [_row(9, "a1", "Schwab Account"), _row(18, "a2", "Fidelity Account")]
+    monkeypatch.setattr(_models, "list_all_snaptrade_accounts", lambda: rows)
+    monkeypatch.setattr(
+        _snap, "_sync_one_connection",
+        lambda user_id, row, **kwargs: _ok(
+            row["account_name"], user_id, f"snaptrade:{row['snaptrade_account_id']}",
+        ),
+    )
+    calls = []
+
+    def _rollback_failed(entries, *, commit_message, skipped=None):
+        calls.append(list(entries))
+        return False, "seed rollback failed: BigQuery unavailable", None, False, 0
+
+    monkeypatch.setattr(_upload, "merge_and_push_seeds_batch", _rollback_failed)
+
+    assert cli.main() == 1
+    assert len(calls) == 1
+    assert len(calls[0]) == 2
+    assert _wire["trial_started"] == []
+    captured = capsys.readouterr()
+    assert "category=seed_read" in captured.err
+    assert "batched push FAILED" in captured.out + captured.err
+
+
 def test_one_account_load_failure_still_publishes_the_rest(
     _wire, monkeypatch, capsys,
 ):

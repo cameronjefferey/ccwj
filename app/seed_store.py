@@ -160,9 +160,9 @@ def write_seed_csvs(path_contents, client=None, dataset: str | None = None) -> N
 
     ``path_contents`` — iterable of ``(seed_path, csv_text)``. Each table
     load is atomic (``WRITE_TRUNCATE``: a failed job leaves the previous
-    rows untouched). Raises ``SeedStoreError`` on the first failure; a
-    partially-applied batch is safe because every individual table is
-    still internally consistent and the next sync converges it.
+    rows untouched). The multi-table batch is not atomic: callers that may
+    retry account subsets must restore their pre-attempt table images before
+    retrying. Raises ``SeedStoreError`` on the first failure.
 
     ``dataset`` overrides the env-derived raw dataset (admin tooling only).
     """

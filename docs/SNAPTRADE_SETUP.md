@@ -144,8 +144,10 @@ verification — acceptable for local dev only.
   holdings change (so the data it reads is fresh), debounced per account
   under the real-time plan. Two manually-managed Render crons back it up
   (each runs `app/snaptrade_sync_cli.py`, pushes **one batched seed write**
-  via `merge_and_push_seeds_batch` — a single atomic rewrite of the raw
-  tables + one rebuild dispatch = a single dbt build):
+  via `merge_and_push_seeds_batch` — one rewrite attempt across the raw
+  tables + one rebuild dispatch = a single dbt build; each table load is
+  atomic, and a later-table failure rolls every touched table back before
+  any smaller-subset retry):
     - **`happytrader-snaptrade-intraday` — real-time orders poll, every
       ~15 min during market hours** (`--intraday`; suggested
       `*/15 13-21 * * 1-5` UTC). Reads the real-time orders feed
@@ -169,7 +171,7 @@ verification — acceptable for local dev only.
       failure does not fail the run: the cron retries smaller subsets and
       still publishes the accounts that loaded. It exits 1 only when
       nothing usable was published (every account failed, or the shared
-      seed store could not be read).
+      seed store could not be read or safely rolled back).
 
   > **REMOVED — `happytrader-snaptrade-refresh` (market-close force-refresh).**
   > It was built to "force a repoll so Schwab surfaces same-day trades," but
