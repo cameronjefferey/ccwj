@@ -101,6 +101,25 @@ def _snaptrade_write_target_exists(user_id, snapshot_account_id):
     return get_snaptrade_account(user_id, snapshot_account_id) is not None
 
 
+def _tenant_write_target_owned(user_id, tenant_id):
+    """Whether ``tenant_id`` still belongs to ``user_id``.
+
+    CSV parsing happens before ``seed_write_lock``. Account deletion can win
+    the lock while parsing is in flight, so manual uploads must re-check the
+    canonical ownership row only after entering the serialized writer.
+    """
+    try:
+        row = get_broker_tenant(tenant_id)
+        return bool(row) and int(row["user_id"]) == int(user_id)
+    except Exception as exc:
+        app.logger.warning(
+            "Could not verify seed-write tenant ownership for user_id=%s "
+            "tenant_id=%s: %s",
+            user_id, tenant_id, exc,
+        )
+        return False
+
+
 # ------------------------------------------------------------------
 # Expected CSV column headers (lowercase for comparison)
 # The brokerage export uses "Fees & Comm" -- we normalize it to "fees_and_comm"
@@ -2451,6 +2470,7 @@ def merge_and_push_seeds(
     preserve_current_security_types=(),
     snapshot_account_id=None,
     snapshot_generation=None,
+    verify_tenant_owner=False,
 ):
     """
     Normalize DataFrames, merge into the BigQuery seed store, and write.
@@ -2481,6 +2501,9 @@ def merge_and_push_seeds(
             ordering token, reserved before the broker fetch. If a newer fetch
             has started by the time this serialized write runs, only monotonic
             history is merged; the stale positions/balances are discarded.
+        verify_tenant_owner: re-check ``broker_tenants`` ownership under the
+            seed lock. Manual uploads parse outside the lock and set this so a
+            concurrent account deletion cannot restore purged warehouse rows.
 
     Returns:
         (ok, err_message, history_rows, current_rows, build_marker or None,
@@ -2501,6 +2524,15 @@ def merge_and_push_seeds(
     if user_id_int is None:
         return False, "user_id is required.", 0, 0, None, False
     tenant_id_str = str(tenant_id).strip()
+    if verify_tenant_owner and not _tenant_write_target_owned(
+        user_id_int, tenant_id_str,
+    ):
+        app.logger.info(
+            "Discarding CSV rows for removed or unowned tenant "
+            "user_id=%s tenant_id=%s.",
+            user_id_int, tenant_id_str,
+        )
+        return False, "The selected account no longer exists.", 0, 0, None, False
     if snapshot_account_id and not _snaptrade_write_target_exists(
         user_id_int, snapshot_account_id,
     ):
@@ -3316,6 +3348,7 @@ def upload():
         user_id=current_user.id,
         tenant_id=tenant_id,
         skip_history=skip_history,
+        verify_tenant_owner=True,
     )
     if not ok:
         from app import app as _app

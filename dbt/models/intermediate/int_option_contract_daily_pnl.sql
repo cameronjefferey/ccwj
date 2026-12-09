@@ -634,6 +634,17 @@ option_close_events as (
     select * from contract_terminal_events
 ),
 
+option_open_totals as (
+    select
+        tenant_id,
+        account,
+        user_id,
+        trade_symbol,
+        sum(opened_qty) as total_opened_qty
+    from option_open_events
+    group by 1, 2, 3, 4
+),
+
 close_running as (
     select
         ce.tenant_id,
@@ -646,6 +657,9 @@ close_running as (
         count(*) over (
             partition by ce.tenant_id, ce.account, ce.user_id, ce.trade_symbol
         ) as close_date_count,
+        sum(ce.closed_qty) over (
+            partition by ce.tenant_id, ce.account, ce.user_id, ce.trade_symbol
+        ) as total_closed_qty,
         sum(ce.closed_qty) over (
             partition by ce.tenant_id, ce.account, ce.user_id, ce.trade_symbol
             order by ce.close_event_date
@@ -672,7 +686,8 @@ open_state_at_close as (
         coalesce(sum(
             case when oe.open_event_date = cr.close_event_date
                  then oe.opening_cash else 0 end
-        ), 0) as same_day_opening_cash
+        ), 0) as same_day_opening_cash,
+        coalesce(ot.total_opened_qty, 0) as total_opened_qty
     from close_running cr
     left join option_open_events oe
       on (cr.tenant_id is not distinct from oe.tenant_id)
@@ -680,6 +695,11 @@ open_state_at_close as (
      and (cr.user_id is not distinct from oe.user_id)
      and cr.trade_symbol = oe.trade_symbol
      and oe.open_event_date <= cr.close_event_date
+    left join option_open_totals ot
+      on (cr.tenant_id is not distinct from ot.tenant_id)
+     and cr.account = ot.account
+     and (cr.user_id is not distinct from ot.user_id)
+     and cr.trade_symbol = ot.trade_symbol
     -- Name every close_running column. cr.* turns each window result
     -- into a group-by member, and an ordinal list drops whichever
     -- column lands past the last number.
@@ -692,23 +712,97 @@ open_state_at_close as (
         cr.closed_qty,
         cr.closing_cash,
         cr.close_date_count,
-        cr.cumulative_closed_qty
+        cr.total_closed_qty,
+        cr.cumulative_closed_qty,
+        ot.total_opened_qty
+),
+
+close_state_floor as (
+    select
+        *,
+        cumulative_closed_qty - closed_qty as prior_cumulative_closed_qty,
+        -- A negative prefix is an unmatched pre-window close, not inventory
+        -- that a later opening must fill. Normally the end-of-day net finds
+        -- that prefix. When the first known close and a reopen share a date,
+        -- same-day netting hides it; the lifetime close/open deficit proves
+        -- how much of that pre-open balance may be reflected below zero.
+        least(
+            prior_opened_qty + same_day_opened_qty - cumulative_closed_qty,
+            greatest(
+                prior_opened_qty - cumulative_closed_qty,
+                -greatest(total_closed_qty - total_opened_qty, 0)
+            )
+        ) as raw_qty_after_close
+    from open_state_at_close
+),
+
+close_state_floors as (
+    select
+        *,
+        least(
+            0,
+            coalesce(
+                min(raw_qty_after_close) over (
+                    partition by tenant_id, account, user_id, trade_symbol
+                    order by close_event_date
+                    rows between unbounded preceding and 1 preceding
+                ),
+                0
+            )
+        ) as prior_qty_floor,
+        least(
+            0,
+            min(raw_qty_after_close) over (
+                partition by tenant_id, account, user_id, trade_symbol
+                order by close_event_date
+                rows between unbounded preceding and current row
+            )
+        ) as qty_floor_through_close
+    from close_state_floor
+),
+
+close_state_available as (
+    select
+        *,
+        -- Reflect the daily quantity walk at zero. This is the quantity
+        -- genuinely carried into the close date after prior basis-less
+        -- closes have been discarded. Raw cumulative closes permanently
+        -- offset later openings and can otherwise hide a flat-and-reopen
+        -- boundary.
+        prior_opened_qty - prior_cumulative_closed_qty
+        - prior_qty_floor as prior_open_qty_available
+    from close_state_floors
+),
+
+close_state_quantities as (
+    select
+        *,
+        -- Every new negative floor is an additional close with no visible
+        -- opening basis. This handles repeated pre-window reductions, even
+        -- when each shares a date with a reopen and end-of-day netting would
+        -- otherwise hide the deficit.
+        least(
+            closed_qty,
+            greatest(prior_qty_floor - qty_floor_through_close, 0)
+        ) as basisless_closed_qty
+    from close_state_available
 ),
 
 close_state_base as (
     select
         *,
-        cumulative_closed_qty - closed_qty as prior_cumulative_closed_qty,
+        greatest(closed_qty - basisless_closed_qty, 0)
+            as allocatable_closed_qty,
         -- A close can flatten the quantity carried into the day, then consume
         -- part of a same-day reopen. Keep those as two basis events. Pooling
         -- both episodes would average the old and new premiums together and
         -- shift realized P&L between this date and the next close.
         same_day_opened_qty > 0
-        and prior_opened_qty
-            - (cumulative_closed_qty - closed_qty) > 1e-9
-        and cumulative_closed_qty - prior_opened_qty > 1e-9
+        and prior_open_qty_available > 1e-9
+        and closed_qty - basisless_closed_qty
+            - prior_open_qty_available > 1e-9
             as crosses_prior_flat_boundary
-    from open_state_at_close
+    from close_state_quantities
 ),
 
 close_state as (
@@ -720,8 +814,8 @@ close_state as (
         close_event_date,
         case
             when crosses_prior_flat_boundary
-            then prior_opened_qty - prior_cumulative_closed_qty
-            else closed_qty
+            then prior_open_qty_available
+            else allocatable_closed_qty
         end as closed_qty,
         case
             when crosses_prior_flat_boundary then 0.0
@@ -735,18 +829,28 @@ close_state as (
         -- shifted onto the earlier close. A first-day round trip still needs
         -- its same-day open because cumulative closes exceed prior opens.
         case
+            when basisless_closed_qty > 1e-9
+             and allocatable_closed_qty <= 1e-9
+            then prior_opened_qty
             when crosses_prior_flat_boundary
             then prior_opened_qty
             when same_day_opened_qty > 0
-             and abs(cumulative_closed_qty - prior_opened_qty) <= 1e-9
+             and abs(
+                 allocatable_closed_qty - prior_open_qty_available
+             ) <= 1e-9
             then prior_opened_qty
             else prior_opened_qty + same_day_opened_qty
         end as opened_qty_to_date,
         case
+            when basisless_closed_qty > 1e-9
+             and allocatable_closed_qty <= 1e-9
+            then prior_opening_cash
             when crosses_prior_flat_boundary
             then prior_opening_cash
             when same_day_opened_qty > 0
-             and abs(cumulative_closed_qty - prior_opened_qty) <= 1e-9
+             and abs(
+                 allocatable_closed_qty - prior_open_qty_available
+             ) <= 1e-9
             then prior_opening_cash
             else prior_opening_cash + same_day_opening_cash
         end as opening_cash_to_date,
@@ -761,7 +865,7 @@ close_state as (
         user_id,
         trade_symbol,
         close_event_date,
-        cumulative_closed_qty - prior_opened_qty as closed_qty,
+        allocatable_closed_qty - prior_open_qty_available as closed_qty,
         closing_cash,
         close_date_count,
         prior_opened_qty + same_day_opened_qty as opened_qty_to_date,
