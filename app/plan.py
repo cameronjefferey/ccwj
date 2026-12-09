@@ -217,7 +217,12 @@ def user_sync_allowed(user_id):
 
 def _real_brokerage_exists_sql():
     """Rows that count as a real brokerage. Matches ``user_has_real_brokerage``:
-    active or disconnected, not manual CSV, not demo, not Alpaca Paper."""
+    active or disconnected, not manual CSV, not demo, not Alpaca Paper.
+
+    LIKE percents are written ``%%``. ``clear_stale_trial_clocks`` executes
+    this fragment with parameters, and psycopg treats a bare ``%`` as a
+    placeholder. The fragment is not percent-formatted a second time.
+    """
     from app.paper_accounts import _PAPER_MARKERS
 
     blob = (
@@ -232,8 +237,8 @@ def _real_brokerage_exists_sql():
         "SELECT 1 FROM broker_tenants AS bt "
         "WHERE bt.user_id = u.id "
         "AND bt.connection_status IN ('active', 'disconnected') "
-        "AND bt.tenant_id NOT LIKE 'manual:%' "
-        "AND bt.tenant_id NOT LIKE 'demo:%' "
+        "AND bt.tenant_id NOT LIKE 'manual:%%' "
+        "AND bt.tenant_id NOT LIKE 'demo:%%' "
         f"AND {paper_absent}"
     ), tuple(_PAPER_MARKERS)
 
