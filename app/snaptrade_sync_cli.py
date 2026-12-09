@@ -145,7 +145,11 @@ def _is_shared_store_failure(err) -> bool:
     if isinstance(err, SeedFetchError):
         return True
     text = str(err or "").lower()
-    return "seedfetch" in text or "bigquery read" in text
+    return (
+        "seedfetch" in text
+        or "bigquery read" in text
+        or "seed rollback failed" in text
+    )
 
 
 def _remember_skipped(entries, err, skipped):
