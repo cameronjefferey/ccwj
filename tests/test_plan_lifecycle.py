@@ -196,8 +196,8 @@ def test_clear_stale_trial_clocks_spares_real_brokerages(monkeypatch):
     assert "u.plan = %s" in sql
     assert "NOT EXISTS" in sql
     assert "connection_status IN ('active', 'disconnected')" in sql
-    assert "manual:%" in sql
-    assert "demo:%" in sql
+    assert "NOT LIKE 'manual:%%'" in sql
+    assert "NOT LIKE 'demo:%%'" in sql
     assert "alpaca paper" in captured["params"]
     assert "alpaca-paper" in captured["params"]
     assert captured["params"][0] == "trial"

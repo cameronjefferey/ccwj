@@ -2946,8 +2946,8 @@ def record_snaptrade_account_identity(
         "institution_account_id = COALESCE(institution_account_id, %s), "
         "updated_at = NOW() "
         "WHERE user_id = %s AND snaptrade_account_id = %s "
-        "AND (%s IS NULL OR institution_account_id IS NULL "
-        "OR institution_account_id = %s) RETURNING id",
+        "AND (%s::text IS NULL OR institution_account_id IS NULL "
+        "OR institution_account_id = %s::text) RETURNING id",
         (
             tenant_id, institution_id, user_id, snaptrade_account_id,
             institution_id, institution_id,
