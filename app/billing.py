@@ -525,9 +525,9 @@ def activate_subscription(
                    subscription_cancel_at_period_end = %s
              WHERE id = %s
                AND (
-                   %s IS NULL
+                   %s::text IS NULL
                    OR stripe_subscription_id IS NULL
-                   OR stripe_subscription_id = %s
+                   OR stripe_subscription_id = %s::text
                    OR COALESCE(subscription_status, '') NOT IN
                       ('active', 'trialing', 'past_due', 'incomplete')
                )
@@ -614,9 +614,9 @@ def deactivate_subscription(user_id, *, status="canceled", subscription_id=None)
                    stripe_subscription_id = NULL
              WHERE id = %s
                AND (
-                   %s IS NULL
+                   %s::text IS NULL
                    OR stripe_subscription_id IS NULL
-                   OR stripe_subscription_id = %s
+                   OR stripe_subscription_id = %s::text
                )
             """,
             (
@@ -686,9 +686,9 @@ def activate_ai_addon(
                    ai_subscription_price_id = COALESCE(%s, ai_subscription_price_id)
              WHERE id = %s
                AND (
-                   %s IS NULL
+                   %s::text IS NULL
                    OR ai_stripe_subscription_id IS NULL
-                   OR ai_stripe_subscription_id = %s
+                   OR ai_stripe_subscription_id = %s::text
                    OR COALESCE(ai_subscription_status, '') NOT IN
                       ('active', 'trialing', 'past_due', 'incomplete')
                )
@@ -722,9 +722,9 @@ def deactivate_ai_addon(user_id, *, status="canceled", subscription_id=None):
                    ai_stripe_subscription_id = NULL
              WHERE id = %s
                AND (
-                   %s IS NULL
+                   %s::text IS NULL
                    OR ai_stripe_subscription_id IS NULL
-                   OR ai_stripe_subscription_id = %s
+                   OR ai_stripe_subscription_id = %s::text
                )
             """,
             (
