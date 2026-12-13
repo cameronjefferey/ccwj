@@ -247,10 +247,47 @@ def test_missing_time_executed_is_skipped_and_time_updated_is_not_a_fill():
         time_updated="2026-05-14T18:03:57.838061Z",
     )
     dated = dict(_NVDA, brokerage_order_id="date-only", time_executed="2026-05-14")
-    pending = dict(_NVDA, brokerage_order_id="pending", status="PENDING")
+    pending = dict(
+        _NVDA,
+        brokerage_order_id="pending",
+        status="PENDING",
+        filled_quantity="0",
+    )
     built = _build([_NVDA, missing, updated_only, dated, pending])
     assert [row["brokerage_order_id"] for row in built.rows] == ["order-nvda-buy"]
     assert built.skipped_missing_time == 3
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["PARTIAL", "PARTIALLY_EXECUTED", "PARTIAL_CANCELED"],
+)
+def test_partial_status_with_explicit_filled_quantity_keeps_execution(status):
+    order = dict(
+        _NVDA,
+        brokerage_order_id=f"partial-{status.lower()}",
+        status=status,
+        total_quantity="100",
+        filled_quantity="60",
+    )
+    row = _build([order]).rows[0]
+    assert row["status"] == status
+    assert row["quantity"] == pytest.approx(60)
+    assert row["time_executed"] == datetime(
+        2026, 5, 14, 18, 3, 57, 838061, tzinfo=UTC,
+    )
+
+
+@pytest.mark.parametrize("filled_quantity", [None, "", "0"])
+def test_nonexecuted_status_needs_explicit_positive_filled_quantity(filled_quantity):
+    order = dict(
+        _NVDA,
+        brokerage_order_id="unfilled-cancel",
+        status="CANCELED",
+        total_quantity="100",
+        filled_quantity=filled_quantity,
+    )
+    assert _build([order]).rows == []
 
 
 def test_missing_time_placed_stays_null():
@@ -492,7 +529,8 @@ def test_resolve_dataset_dev_prod_and_dry_run(monkeypatch):
 def test_load_order_history_uses_the_api_max_lookback(monkeypatch):
     seen = {}
 
-    def recent(*_args, **_kwargs):
+    def recent(*_args, **kwargs):
+        seen["only_executed"] = kwargs.get("only_executed")
         return [{"brokerage_order_id": "recent", "status": "EXECUTED"}]
 
     def older(*_args, **kwargs):
@@ -507,7 +545,7 @@ def test_load_order_history_uses_the_api_max_lookback(monkeypatch):
     monkeypatch.setattr("app.snaptrade._fetch_account_orders", older)
     rows = load_order_history(object(), "snap-user", "snap-secret", "account-1")
     assert ORDER_HISTORY_MAX_DAYS == 90
-    assert seen == {"state": "executed", "days": 90}
+    assert seen == {"only_executed": False, "state": "all", "days": 90}
     assert [row["brokerage_order_id"] for row in rows] == ["recent", "older"]
 
 

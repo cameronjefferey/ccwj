@@ -96,10 +96,11 @@ def test_recent_orders_default_omits_only_executed():
     assert seen[1]["only_executed"] is False
 
 
-def test_sync_orders_reads_executed_account_orders_for_today():
+def test_sync_orders_reads_all_account_orders_for_today():
     """Same-day option fills were missing because sync only called
-    recent_orders. The account orders endpoint (days=1, state=executed)
-    is the other real-time read, and it fills the gap when recent is empty."""
+    recent_orders. The account orders endpoint (days=1, state=all)
+    is the other real-time read, and including every status preserves
+    partially filled then cancelled executions for the timestamp table."""
     seen = {}
 
     class _Info:
@@ -119,8 +120,8 @@ def test_sync_orders_reads_executed_account_orders_for_today():
     client = SimpleNamespace(account_information=_Info)
     rows = _fetch_sync_orders(client, "u", "s", "48086b12-acct")
     assert seen["recent"]["account_id"] == "48086b12-acct"
-    assert "only_executed" not in seen["recent"]
-    assert seen["orders"]["state"] == "executed"
+    assert seen["recent"]["only_executed"] is False
+    assert seen["orders"]["state"] == "all"
     assert seen["orders"]["days"] == 1
     assert seen["orders"]["account_id"] == "48086b12-acct"
     assert rows[0]["brokerage_order_id"] == "be-sale"

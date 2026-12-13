@@ -18,8 +18,9 @@ missing). Repeated polls upsert on ``(tenant_id, brokerage_order_id)``.
 collides across physical accounts.
 
 Rows without a parseable ``time_executed`` are skipped. ``time_updated``
-is not a substitute. A write failure is logged and never raised to the
-sync.
+is not a substitute. Partially filled orders are kept only when the
+broker explicitly reports a positive ``filled_quantity``. A write failure
+is logged and never raised to the sync.
 """
 from __future__ import annotations
 
@@ -214,7 +215,10 @@ def execution_rows_from_orders(
 ) -> ExecutionBuild:
     """Build side-table rows from a SnapTrade orders payload.
 
-    Only ``EXECUTED`` orders with a real ``time_executed`` are kept.
+    ``EXECUTED`` orders with a real ``time_executed`` are kept. Other
+    statuses are kept only when the source explicitly reports a positive
+    ``filled_quantity``; this preserves partially filled then cancelled
+    orders without turning unfilled cancellations into trades.
     ``time_updated`` is ignored. Option rows are included even when the
     action is a bare BUY/SELL (history defers those to activities; the
     timestamp is still a fill clock).
@@ -229,7 +233,10 @@ def execution_rows_from_orders(
     skipped = 0
     for flat, source, leg in _iter_flat_orders(orders):
         status = str(flat.get("status") or "").strip().upper()
-        if status != EXECUTED_STATUS:
+        if (
+            status != EXECUTED_STATUS
+            and _explicit_filled_quantity(source, leg) <= 0
+        ):
             continue
         order_id = str(flat.get("brokerage_order_id") or "").strip()
         if not order_id:
@@ -361,10 +368,11 @@ def load_order_history(client, snap_user_id, snap_secret, account_id):
     )
     recent = _fetch_recent_orders(
         client, snap_user_id, snap_secret, account_id,
+        only_executed=False,
     )
     older = _fetch_account_orders(
         client, snap_user_id, snap_secret, account_id,
-        state="executed", days=ORDER_HISTORY_MAX_DAYS,
+        state="all", days=ORDER_HISTORY_MAX_DAYS,
     )
     return _merge_order_rows(recent, older)
 
@@ -488,6 +496,19 @@ def _quantity(flat: Mapping):
     if number is None:
         return None
     return abs(number)
+
+
+def _explicit_filled_quantity(order: Mapping, leg) -> float:
+    """Positive quantity the broker explicitly identified as filled.
+
+    ``_leg_as_order`` intentionally falls back from ``filled_quantity`` to
+    ``total_quantity`` for fully executed history rows. That fallback cannot
+    prove a partial/cancelled order actually traded, so inspect the original
+    source object here.
+    """
+    source = leg if isinstance(leg, Mapping) else order
+    number = _optional_float(source.get("filled_quantity"))
+    return abs(number) if number is not None else 0.0
 
 
 def _executed_at(order: Mapping, leg):
