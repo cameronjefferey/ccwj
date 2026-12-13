@@ -8,7 +8,10 @@ We use SnapTrade's hosted Connection Portal and pull activities +
 positions + balances via SnapTrade's REST API, then normalize to the same
 raw seed tables (``trade_history`` / ``current_positions`` /
 ``account_balances`` in BigQuery ``analytics_raw``, via
-``app/seed_store.py``) as manual upload. Convergence happens at
+``app/seed_store.py``) as manual upload. Exact UTC
+``time_executed`` values from the orders feed are written beside
+that flow to ``order_executions`` (``app/order_executions.py``)
+and are not columns on ``trade_history``. Seed convergence stays at
 ``app.upload.merge_and_push_seeds`` so all the broker-sync-safety
 invariants apply automatically.
 
@@ -3618,6 +3621,15 @@ def _run_sync(user_id, client, *, snap, acc_row, lookback_days, defer_push=False
     else:
         activities = _fetch_activities(client, snap_user_id, snap_secret, snaptrade_account_id, start_date, end_date)
     orders = _fetch_sync_orders(client, snap_user_id, snap_secret, snaptrade_account_id)
+    # Full UTC fill clocks, one row per executed leg. trade_history still
+    # stores the calendar date. Intraday and nightly both reach this line
+    # (defer_push returns later). A failure here does not fail the sync.
+    _record_synced_order_executions(
+        orders,
+        account_name=account_name,
+        user_id=user_id,
+        tenant_id=tenant_id,
+    )
     positions = _fetch_positions(client, snap_user_id, snap_secret, snaptrade_account_id)
     option_holdings = _fetch_option_holdings(client, snap_user_id, snap_secret, snaptrade_account_id)
     option_holdings_available = option_holdings is not None
@@ -4226,6 +4238,23 @@ def _order_rows(resp):
             except Exception:
                 continue
     return out
+
+
+def _record_synced_order_executions(orders, *, account_name, user_id, tenant_id):
+    """Write execution timestamps. Never raises into the seed sync."""
+    try:
+        from app.order_executions import record_order_executions_safe
+        record_order_executions_safe(
+            orders,
+            account_name=account_name,
+            user_id=user_id,
+            tenant_id=tenant_id,
+        )
+    except Exception as exc:
+        app.logger.error(
+            "order_executions: recorder failed (%s); sync continues",
+            type(exc).__name__,
+        )
 
 
 def _fetch_sync_orders(client, snap_user_id, snap_secret, account_id):
