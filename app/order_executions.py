@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Iterable, Mapping, Optional
 
+from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
 from app.seed_store import _PRODUCTION_RAW_DATASET, raw_dataset, raw_project
@@ -314,12 +315,71 @@ def upsert_order_executions(rows, *, dataset: Optional[str] = None, client=None)
     return written
 
 
+def upsert_order_executions_for_account(
+    rows,
+    *,
+    user_id,
+    snaptrade_account_id,
+    dataset: Optional[str] = None,
+    client=None,
+) -> int:
+    """Write only while the fetched SnapTrade account still exists.
+
+    Fetches happen outside the cluster-wide seed lock. Account deletion holds
+    that lock from raw-data purge through the Postgres cascade, so this check
+    runs on the winning side of the race and prevents a late sync or backfill
+    from recreating deleted execution rows.
+    """
+    from app.upload import _snaptrade_write_target_exists, seed_write_lock
+
+    with seed_write_lock():
+        if not _snaptrade_write_target_exists(user_id, snaptrade_account_id):
+            return 0
+        return upsert_order_executions(rows, dataset=dataset, client=client)
+
+
+def purge_order_executions(
+    tenant_ids,
+    *,
+    dataset: Optional[str] = None,
+    client=None,
+) -> int:
+    """Delete every execution row for the supplied canonical tenants.
+
+    A missing side table is the legitimate first-write state. Other BigQuery
+    errors propagate so account deletion fails closed instead of promising
+    that retained trading data was removed.
+    """
+    wanted = sorted({
+        str(tenant_id).strip()
+        for tenant_id in (tenant_ids or ())
+        if str(tenant_id or "").strip()
+    })
+    if not wanted:
+        return 0
+    client = client or _default_client()
+    table = order_executions_table_id(dataset)
+    job_config = bigquery.QueryJobConfig(query_parameters=[
+        bigquery.ArrayQueryParameter("tenant_ids", "STRING", wanted),
+    ])
+    try:
+        job = client.query(
+            f"DELETE FROM `{table}` WHERE tenant_id IN UNNEST(@tenant_ids)",
+            job_config=job_config,
+        )
+        job.result()
+    except NotFound:
+        return 0
+    return int(getattr(job, "num_dml_affected_rows", 0) or 0)
+
+
 def record_order_executions_safe(
     orders,
     *,
     account_name: str,
     user_id,
     tenant_id: str,
+    snaptrade_account_id,
     dataset: Optional[str] = None,
     client=None,
 ) -> int:
@@ -341,7 +401,13 @@ def record_order_executions_safe(
             )
         if not built.rows:
             return 0
-        written = upsert_order_executions(built.rows, dataset=dataset, client=client)
+        written = upsert_order_executions_for_account(
+            built.rows,
+            user_id=user_id,
+            snaptrade_account_id=snaptrade_account_id,
+            dataset=dataset,
+            client=client,
+        )
         _log.info("order_executions: upserted %s rows", written)
         return written
     except Exception as exc:
@@ -390,7 +456,7 @@ def run_backfill(
     """Upsert order history for each connected account.
 
     ``fetch_orders(row)`` returns the SnapTrade payload.
-    ``upsert(rows)`` writes one account's rows. A row with no
+    ``upsert(rows, account_row)`` writes one account's rows. A row with no
     ``tenant_id`` is skipped because the merge key needs it. Frozen and
     broken accounts are attempted unless the caller passes
     ``user_allowed`` or ``skip_broken=True``. Dry run builds rows and
@@ -444,7 +510,7 @@ def run_backfill(
         if dry_run or not built.rows:
             continue
         try:
-            summary["written"] += int(upsert(built.rows) or 0)
+            summary["written"] += int(upsert(built.rows, row) or 0)
         except Exception:
             summary["write_errors"] += 1
     return summary

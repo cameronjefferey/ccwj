@@ -73,7 +73,7 @@ def main(argv=None) -> int:
         load_order_history,
         resolve_dataset,
         run_backfill,
-        upsert_order_executions,
+        upsert_order_executions_for_account,
     )
     try:
         dataset = resolve_dataset(
@@ -115,8 +115,13 @@ def main(argv=None) -> int:
             row.get("snaptrade_account_id"),
         )
 
-    def upsert(rows):
-        return upsert_order_executions(rows, dataset=dataset)
+    def upsert(rows, row):
+        return upsert_order_executions_for_account(
+            rows,
+            user_id=row.get("user_id"),
+            snaptrade_account_id=row.get("snaptrade_account_id"),
+            dataset=dataset,
+        )
 
     summary = run_backfill(
         list_all_snaptrade_accounts() or [],

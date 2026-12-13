@@ -3629,6 +3629,7 @@ def _run_sync(user_id, client, *, snap, acc_row, lookback_days, defer_push=False
         account_name=account_name,
         user_id=user_id,
         tenant_id=tenant_id,
+        snaptrade_account_id=snaptrade_account_id,
     )
     positions = _fetch_positions(client, snap_user_id, snap_secret, snaptrade_account_id)
     option_holdings = _fetch_option_holdings(client, snap_user_id, snap_secret, snaptrade_account_id)
@@ -4240,7 +4241,14 @@ def _order_rows(resp):
     return out
 
 
-def _record_synced_order_executions(orders, *, account_name, user_id, tenant_id):
+def _record_synced_order_executions(
+    orders,
+    *,
+    account_name,
+    user_id,
+    tenant_id,
+    snaptrade_account_id,
+):
     """Write execution timestamps. Never raises into the seed sync."""
     try:
         from app.order_executions import record_order_executions_safe
@@ -4249,6 +4257,7 @@ def _record_synced_order_executions(orders, *, account_name, user_id, tenant_id)
             account_name=account_name,
             user_id=user_id,
             tenant_id=tenant_id,
+            snaptrade_account_id=snaptrade_account_id,
         )
     except Exception as exc:
         app.logger.error(
