@@ -188,19 +188,26 @@ def execution_key(row: Mapping) -> tuple:
 
 
 def collapse_execution_rows(rows: Iterable[Mapping]) -> list:
-    """Last row wins for each ``(tenant_id, brokerage_order_id)``."""
+    """Newest fetch wins for each ``(tenant_id, brokerage_order_id)``.
+
+    Syncs can overlap across workers.  Keep the later observation even when
+    the older fetch finishes building its batch last.  Equal or missing
+    fetch clocks retain the historical last-row-wins behavior.
+    """
     order = []
     by_key = {}
     for row in rows:
         key = execution_key(row)
         if key not in by_key:
             order.append(key)
-        by_key[key] = dict(row)
+        current = by_key.get(key)
+        if current is None or _incoming_is_not_older(row, current):
+            by_key[key] = dict(row)
     return [by_key[key] for key in order]
 
 
 def apply_execution_upsert(existing: Iterable[Mapping], incoming: Iterable[Mapping]) -> list:
-    """In-memory form of the BigQuery MERGE. Incoming replaces a key."""
+    """In-memory form of the freshness-guarded BigQuery MERGE."""
     return collapse_execution_rows(list(existing) + list(incoming))
 
 
@@ -264,7 +271,7 @@ def execution_rows_from_orders(
 
 
 def merge_sql(table: str) -> str:
-    """MERGE that upserts on ``(tenant_id, brokerage_order_id)``."""
+    """MERGE a key only when the incoming fetch is not stale."""
     updates = ",\n  ".join(f"{name} = S.{name}" for name in _UPDATE_COLUMNS)
     cols = ", ".join(_INSERT_COLUMNS)
     vals = ", ".join(f"S.{name}" for name in _INSERT_COLUMNS)
@@ -273,7 +280,7 @@ def merge_sql(table: str) -> str:
         "USING (SELECT * FROM UNNEST(@rows)) S\n"
         "ON T.tenant_id = S.tenant_id\n"
         " AND T.brokerage_order_id = S.brokerage_order_id\n"
-        "WHEN MATCHED THEN UPDATE SET\n"
+        "WHEN MATCHED AND S.fetched_at >= T.fetched_at THEN UPDATE SET\n"
         f"  {updates}\n"
         "WHEN NOT MATCHED THEN INSERT (\n"
         f"  {cols}\n"
@@ -313,6 +320,7 @@ def record_order_executions_safe(
     account_name: str,
     user_id,
     tenant_id: str,
+    fetched_at: Optional[datetime] = None,
     dataset: Optional[str] = None,
     client=None,
 ) -> int:
@@ -326,6 +334,7 @@ def record_order_executions_safe(
             account_name=account_name,
             user_id=user_id,
             tenant_id=tenant_id,
+            fetched_at=fetched_at,
         )
         if built.skipped_missing_time:
             _log.info(
@@ -420,6 +429,7 @@ def run_backfill(
             summary["skipped_no_tenant"] += 1
             continue
         summary["accounts"] += 1
+        fetch_started_at = datetime.now(timezone.utc)
         try:
             orders = fetch_orders(row)
         except Exception:
@@ -430,6 +440,7 @@ def run_backfill(
             account_name=row.get("account_name") or "",
             user_id=row.get("user_id"),
             tenant_id=tenant,
+            fetched_at=fetch_started_at,
         )
         summary["rows"] += len(built.rows)
         summary["skipped_missing_time"] += built.skipped_missing_time
@@ -463,6 +474,14 @@ def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def _incoming_is_not_older(incoming: Mapping, current: Mapping) -> bool:
+    incoming_at = parse_utc_timestamp(incoming.get("fetched_at"))
+    current_at = parse_utc_timestamp(current.get("fetched_at"))
+    if incoming_at is None or current_at is None:
+        return True
+    return incoming_at >= current_at
 
 
 def _numeric_user_id(user_id):
