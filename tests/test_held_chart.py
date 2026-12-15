@@ -326,7 +326,7 @@ def test_mark_stored_as_contract_dollars_is_normalized_per_share():
 def test_if_held_table_groups_a_spread_into_one_row():
     short = {
         "tenant_id": "t",
-        "trade_symbol": "SPXW  261125C07740000",
+        "trade_symbol": "SPXW261125C07740000",
         "direction": "Sold",
         "option_type": "call",
         "strike": 7740,
@@ -343,7 +343,7 @@ def test_if_held_table_groups_a_spread_into_one_row():
     }
     long = {
         "tenant_id": "t",
-        "trade_symbol": "SPXW  261125C07745000",
+        "trade_symbol": "SPXW261125C07745000",
         "direction": "Bought",
         "option_type": "call",
         "strike": 7745,
@@ -366,6 +366,72 @@ def test_if_held_table_groups_a_spread_into_one_row():
     assert row["contracts"] == 10
     assert row["pill"] == "$3,814 less if held"
     assert summary["total"]["contracts"] == 10
+
+
+def test_unspaced_occ_symbols_group_as_one_spread():
+    """Warehouse OCC has no space. A spaced test symbol is not enough."""
+    from app.held_chart import _held_root
+
+    assert _held_root({"trade_symbol": "SPXW261125C07045000"}) == "SPXW"
+    assert _held_root({"trade_symbol": "SPXW  261125C07045000"}) == "SPXW"
+    assert _held_root({
+        "trade_symbol": "SPXW261125C07045000",
+        "symbol": "SPXW",
+    }) == "SPXW"
+    day = date(2026, 11, 25)
+    prices = _prices([(day, 7742.0)])
+    common = dict(
+        option_expiry=day,
+        open_date=day,
+        close_date=day,
+        contracts=1,
+        gradeable_early_close=True,
+        underlying_close_at_expiry=7742.0,
+        intrinsic_at_expiry=0.0,
+    )
+    charts = build_held_charts(pd.DataFrame([
+        _row(
+            **common,
+            symbol="SPXW",
+            trade_symbol="SPXW261125C07740000",
+            option_type="C",
+            option_strike=7740.0,
+            direction="Sold",
+            realized_pnl=200.0,
+            cost_to_close=-50.0,
+            proceeds_from_close=0.0,
+            early_close_vs_expiry_delta=150.0,
+        ),
+        _row(
+            **common,
+            symbol="SPXW",
+            trade_symbol="SPXW261125C07745000",
+            option_type="C",
+            option_strike=7745.0,
+            direction="Bought",
+            realized_pnl=-80.0,
+            cost_to_close=0.0,
+            proceeds_from_close=40.0,
+            early_close_vs_expiry_delta=-40.0,
+        ),
+        _row(
+            **common,
+            symbol="QQQ",
+            trade_symbol="QQQ261125C00600000",
+            option_type="C",
+            option_strike=600.0,
+            direction="Sold",
+            realized_pnl=10.0,
+            cost_to_close=-5.0,
+            proceeds_from_close=0.0,
+            early_close_vs_expiry_delta=5.0,
+        ),
+    ]), prices)
+    assert [c["symbol"] for c in charts if c["trade_symbol"].startswith("SPXW")] == ["SPXW", "SPXW"]
+    summary = held_page_summary(charts)
+    spreads = [row for row in summary["rows"] if "spread" in row["contract"]]
+    assert len(spreads) == 1
+    assert len(summary["rows"]) == 2
 
 
 def test_same_day_round_trip_shows_if_held_on_the_leg_row():

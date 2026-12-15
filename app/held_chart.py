@@ -299,7 +299,20 @@ def _held_table_total(rows):
 
 
 def _held_root(chart):
-    symbol = str(chart.get("trade_symbol") or "")
+    """Underlying for grouping a spread's legs.
+
+    The chart's own underlying wins. Otherwise the root is the OCC
+    ticker before the 6-digit expiry, which is packed
+    (``SPXW261125C07045000``) or spaced (``SPXW  261125C07045000``).
+    """
+    underlying = str(chart.get("symbol") or chart.get("underlying_symbol") or "").strip()
+    if underlying:
+        return underlying.upper()
+    from app.option_formatting import parse_occ
+    parsed = parse_occ(chart.get("trade_symbol"))
+    if parsed and parsed.get("root"):
+        return str(parsed["root"]).upper()
+    symbol = str(chart.get("trade_symbol") or "").strip()
     return symbol.split()[0].upper() if symbol else ""
 
 
@@ -700,6 +713,7 @@ def _chart_for_row(row, prices, marks, *, keep, label_for):
     return {
         "tenant_id": tenant,
         "trade_symbol": trade_symbol,
+        "symbol": _text(row.get("symbol")),
         "label": label,
         "expiry_label": expiry_label,
         "account": account,
