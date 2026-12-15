@@ -35,7 +35,7 @@ story, and are skipped.
 from __future__ import annotations
 
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
@@ -237,11 +237,26 @@ def _fill_is_settlement(fill) -> bool:
     if "as of" in desc or "cash settlement" in desc or "settled at expiry" in desc:
         return True
     occ = (fill or {}).get("occ") or {}
-    expiry = occ.get("expiry")
-    traded = (fill or {}).get("date")
+    expiry = _as_day(occ.get("expiry"))
+    traded = _as_day((fill or {}).get("date"))
     if expiry is not None and traded is not None and expiry < traded:
         return True
     return False
+
+
+def _as_day(value):
+    """A calendar date, whether the fill stored a date, a timestamp, or text."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value)[:10]
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
 
 
 def _normalize_fills(trades_df):
@@ -253,11 +268,9 @@ def _normalize_fills(trades_df):
         action = str(r.get("action") or "").strip()
         if action not in _RAW_VERBS:
             continue
-        d = r.get("trade_date")
-        if d is None or pd.isna(d):
+        d = _as_day(r.get("trade_date"))
+        if d is None:
             continue
-        if hasattr(d, "date") and callable(getattr(d, "date", None)):
-            d = d.date()
         tsym = str(r.get("trade_symbol") or "").strip()
         raw_tenant_id = r.get("tenant_id")
         tenant_id = (
@@ -285,9 +298,86 @@ def _normalize_fills(trades_df):
             "description": str(r.get("description") or ""),
         })
     fills.sort(key=lambda f: f["date"])
+    _opens_before_closes(fills)
     for i, f in enumerate(fills):
         f["uid"] = i
     return fills
+
+
+_OPEN_BEFORE_CLOSE = {
+    "option_sell_to_open": 0,
+    "option_buy_to_open": 0,
+    "equity_buy": 0,
+    "option_buy_to_close": 1,
+    "option_sell_to_close": 1,
+    "equity_sell": 1,
+    "equity_sell_short": 1,
+    "option_expired": 2,
+    "option_assigned": 2,
+    "option_exercised": 2,
+}
+
+
+def _opens_before_closes(fills):
+    """Within one contract and one day, process the open before the close.
+
+    Fills share a date and the warehouse row order is not a time. Sorting
+    every open on the account before every close would narrate a same-day
+    covered call before the shares. Only the slots of one contract move.
+    """
+    groups = {}
+    for index, fill in enumerate(fills):
+        if not fill.get("is_option") or not fill.get("trade_symbol"):
+            continue
+        key = (fill["date"], fill.get("state_key"), fill["trade_symbol"])
+        groups.setdefault(key, []).append(index)
+    for slots in groups.values():
+        if len(slots) < 2:
+            continue
+        ordered = sorted(
+            (fills[i] for i in slots),
+            key=lambda fill: (
+                _OPEN_BEFORE_CLOSE.get(fill["action"], 4),
+                fill.get("price") or 0.0,
+                fill.get("amount") or 0.0,
+                fill.get("quantity") or 0.0,
+            ),
+        )
+        for slot, fill in zip(sorted(slots), ordered):
+            fills[slot] = fill
+
+
+_CLOSE_ACTIONS = frozenset({
+    "option_buy_to_close", "option_sell_to_close",
+    "option_expired", "option_assigned", "option_exercised",
+})
+
+
+def _apply_closed_contract_tiles(stats, fills):
+    """Income net from closed short contracts.
+
+    Premium collected stays the gross credit. When the closed result
+    is a different dollar, the tile shows that net and still names
+    what was collected. A short that expired worthless matches the
+    credit, so the existing income tile is unchanged.
+    """
+    books = {}
+    for fill in fills or []:
+        if not fill.get("is_option") or not fill.get("trade_symbol"):
+            continue
+        key = (fill.get("state_key"), fill.get("trade_symbol"))
+        books.setdefault(key, []).append(fill)
+    income_net = 0.0
+    closed_income = False
+    for rows in books.values():
+        opened_short = any(row.get("action") == "option_sell_to_open" for row in rows)
+        closed = any(row.get("action") in _CLOSE_ACTIONS for row in rows)
+        if not (opened_short and closed):
+            continue
+        income_net += sum(float(row.get("amount") or 0) for row in rows)
+        closed_income = True
+    if closed_income:
+        stats["income_net"] = income_net
 
 
 def _raw_event(fill):
@@ -777,11 +867,12 @@ def _apply_option_open_state(f, st, stats):
         elif occ and occ["option_type"] == "call":
             stats["short_calls"] += 1
     elif f["action"] == "option_buy_to_open":
+        # Structure path (spread / condor / strangle). The long leg is
+        # the hedge, not a separate directional purchase.
         rec["net"] += n
         rec["cash"] += amt
         rec["opened_long"] = True
-        stats["long_opens"] += 1
-        stats["long_risk"] += abs(min(amt, 0.0))
+        rec["hedge"] = True
 
 
 def _opened_lead(name, fills, exp):
@@ -993,7 +1084,9 @@ def _plan_open_structures(all_fills):
     plan = {}
     net_cache = {}
     for _key, group in by.items():
-        span = (max(f["date"] for f in group) - min(f["date"] for f in group)).days
+        span_days = [_as_day(f["date"]) for f in group]
+        span_days = [day for day in span_days if day is not None]
+        span = (max(span_days) - min(span_days)).days if span_days else 0
         if span > _STRUCTURE_MAX_SPAN_DAYS:
             continue
         hit = _try_iron(group) or _try_vertical(group) or _try_strangle(group)
@@ -2566,6 +2659,7 @@ def build_position_story(
     # chart tooltip) so a re-sort cannot put the nickname back.
     layout_story_items(story_items, account_labels)
     _mask_story_account_labels(story_items, story_markers, stats, label_tenants)
+    _apply_closed_contract_tiles(stats, fills)
 
     return story_items, story_markers, stats
 
@@ -2809,13 +2903,36 @@ def _story_tiles(stats):
     tiles = []
     if stats["premium_collected"] > 1:
         across = _income_across(stats)
-        tiles.append({
-            "score": stats["premium_collected"],
-            "label": "Income strategy",
-            "value": _dollars(stats["premium_collected"], 0),
-            "tone": "pos",
-            "sub": f"collected{across}" if across else "collected on short options",
-        })
+        net = stats.get("income_net")
+        collected = _dollars(stats["premium_collected"], 0)
+        # Expired shorts keep the whole credit, so net and collected
+        # are the same dollar and the tile stays "Income strategy".
+        show_net = (
+            net is not None
+            and abs(float(net) - float(stats["premium_collected"])) > 1
+        )
+        if show_net:
+            if net > 1:
+                tone = "pos"
+            elif net < -1:
+                tone = "neg"
+            else:
+                tone = "neutral"
+            tiles.append({
+                "score": abs(net),
+                "label": "Income, net",
+                "value": _dollars(net, 0),
+                "tone": tone,
+                "sub": f"{collected} premium collected{across}",
+            })
+        else:
+            tiles.append({
+                "score": stats["premium_collected"],
+                "label": "Income strategy",
+                "value": _dollars(stats["premium_collected"], 0),
+                "tone": "pos",
+                "sub": f"collected{across}" if across else "collected on short options",
+            })
     if stats["long_opens"] and stats["long_risk"] > 1:
         closed = stats.get("long_wins", 0) + stats.get("long_losses", 0)
         net = stats.get("long_win_total", 0.0) - stats.get("long_loss_total", 0.0)

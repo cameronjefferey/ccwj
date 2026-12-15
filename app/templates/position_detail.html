@@ -827,6 +827,22 @@
         font-weight: 500;
         font-size: .68rem;
     }
+    @media (max-width: 576px) {
+        .pd-back,
+        .pd-more summary,
+        .ht-share-btn,
+        .leg-tag-open,
+        .session-pill {
+            min-height: 40px;
+        }
+        .pd-back,
+        .pd-more summary,
+        .ht-share-btn,
+        .leg-tag-open {
+            display: inline-flex;
+            align-items: center;
+        }
+    }
     .pd-more dl {
         display: grid;
         grid-template-columns: auto max-content;
@@ -931,7 +947,7 @@
 {% endmacro %}
 <div class="pd-page">
 <div class="mb-2">
-    <a href="/positions" class="text-muted small text-decoration-none">&larr; Back to Positions</a>
+    <a href="/positions" class="pd-back text-muted small text-decoration-none">&larr; Back to Positions</a>
 </div>
 {% include "_paper_beginner_readout.html" %}
 
@@ -1015,16 +1031,18 @@
     <div class="pos-hero-split">
         <div class="pos-hero-id">
             <h1>{{ symbol }}</h1>
-            {% if symbol_company %}
+            {% if symbol_company and symbol_company|upper != symbol|upper %}
             <div class="text-white-50" style="font-size: .9rem; margin-top: -.15rem;">{{ symbol_company }}</div>
             {% endif %}
-            {% if (symbol_subsector and symbol_subsector not in ('Unknown', 'Unclassified', 'Other')) or symbol_next_earnings %}
+            {% set _sector_label = symbol_sector if symbol_sector and symbol_sector not in ('Unknown', 'Unclassified', 'Other') else '' %}
+            {% set _sub_label = symbol_subsector if symbol_subsector and symbol_subsector not in ('Unknown', 'Unclassified', 'Other') and symbol_subsector != symbol_sector else '' %}
+            {% if _sector_label or _sub_label or symbol_next_earnings %}
             <div class="mt-1 d-flex flex-wrap gap-2 align-items-center">
-                {% if symbol_subsector and symbol_subsector not in ('Unknown', 'Unclassified', 'Other') %}
-                <a href="{{ scoped_url('sectors') }}#{{ (symbol_sector or 'unknown')|replace(' ', '-')|lower }}"
+                {% if _sector_label or _sub_label %}
+                <a href="{{ scoped_url('sectors') }}#{{ (_sector_label or 'unknown')|replace(' ', '-')|lower }}"
                    class="text-decoration-none"
                    style="display:inline-flex; align-items:center; gap:.4rem; background: rgba(255,255,255,.12); color: #fff; padding: .15rem .65rem; border-radius: 999px; font-size: .72rem; font-weight: 600; letter-spacing: .02em;">
-                    {% if symbol_sector and symbol_sector not in ('Unknown', 'Unclassified', 'Other') %}{{ symbol_sector }}<span style="opacity:.55;"> / </span>{% endif %}{{ symbol_subsector }}
+                    {{ _sector_label }}{% if _sector_label and _sub_label %}<span style="opacity:.55;"> / </span>{{ _sub_label }}{% elif _sub_label %}{{ _sub_label }}{% endif %}
                 </a>
                 {% endif %}
                 {# Earnings pill — symbol-level context, hidden when no upcoming
@@ -1199,16 +1217,10 @@
 
 </div>
 
-{# Review card from the position summary — the "what happened" headline.
-   The hero already names the symbol and the total, so this card does not
-   repeat that dollar. #}
-{% if story_days %}
-<div class="pd-story-lead">
-    {% include "_story_summary.html" %}
-</div>
-{% endif %}
 <!-- MIRROR-END -->
-{# Chart, then the Win/Loss matrix (open), then Position Legs. #}
+{# Chart, then the story tiles, then the Win/Loss matrix (closed). #}
+{% set _chart_has_points = chart_data_json and chart_data_json != '{}' and '"dates": []' not in chart_data_json and '"dates":[]' not in chart_data_json %}
+{% if _chart_has_points %}
 <div class="chart-wrapper mb-4" id="position-chart">
     <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
         <div>
@@ -1251,9 +1263,16 @@
     </div>
     {% endif %}
 </div>
-{# Win/Loss matrix sits open under the chart. It can still be folded. #}
+{% endif %}
+{# Story tiles sit under the chart. The hero already has the total. #}
+{% if story_days %}
+<div class="pd-story-lead">
+    {% include "_story_summary.html" %}
+</div>
+{% endif %}
+{# Win/Loss matrix stays closed. 0DTE used to be one useless cell. #}
 {% if option_matrices %}
-<details class="pd-fold" id="pd-matrix" open>
+<details class="pd-fold" id="pd-matrix">
     <summary class="pd-fold-sum">
         <span class="pd-h">Win/Loss matrix</span>
         <span class="pd-fold-note">DTE versus strike distance. Avg P&amp;L, contracts, and win rate.</span>
@@ -1328,12 +1347,17 @@
     <div class="pd-fold-head">
         <h2 class="pd-h">Position Legs</h2>
         <p class="pd-fold-note">
-            {% if current_positions %}{{ current_positions|length }} open{% endif %}{% if current_positions and trade_outcomes %}, {% endif %}{% if trade_outcomes %}{{ trade_outcomes|length }} closed{% endif %}
-            {% if trade_outcomes %}
+            {% if current_positions %}{{ current_positions|length }} open{% endif %}{% if current_positions and trade_outcomes %}, {% endif %}{% if trade_outcomes %}{{ (trade_outcomes|length) + (legs_hidden|default(0)) }} closed{% endif %}
+            {% if kpis and kpis.win_rate is not none and (kpis.num_winners + kpis.num_losers) %}
+            &middot; {{ kpis.num_winners }}/{{ kpis.num_winners + kpis.num_losers }} winners ({{ (kpis.win_rate * 100)|round(0)|int }}%)
+            {% elif trade_outcomes %}
             {% set winners = trade_outcomes | selectattr('is_winner', 'equalto', true) | list | length %}
             {% set losers = trade_outcomes | selectattr('is_winner', 'equalto', false) | list | length %}
             {% set decided = winners + losers %}
             {% if decided %}&middot; {{ winners }}/{{ decided }} winners ({{ (winners / decided * 100) | round(0) | int }}%){% endif %}
+            {% endif %}
+            {% if legs_hidden %}
+            · <a href="{{ request.full_path }}{{ '&' if '?' in request.full_path else '?' }}show=all">Show {{ legs_hidden }} earlier</a>
             {% endif %}
         </p>
     </div>
@@ -1484,6 +1508,7 @@
                     <td class="fw-semibold small pd-flex">
                         <div class="pd-contract-line">
                             <span class="name" {% if contract_full %}title="{{ contract_full }}"{% endif %}>{{ contract }}</span>
+                            {% if o.pairing_estimated %}<span class="badge bg-secondary bg-opacity-25" title="Same-day fills have no time of day, so which close matches which open is estimated.">estimated</span>{% endif %}
                             {% if o.close_type and o.close_type not in ('Closed', 'Sold') %}
                             {% set _full = 'Assigned' if o.close_type == 'Exercised' and o.direction == 'Sold' else o.close_type %}
                             {% set _badge = 'Settled' if _full == 'Settled at expiry (est.)' else ('Pending' if _full == 'Settlement pending' else _full) %}
@@ -1804,7 +1829,7 @@
                     <span class="pill-dot {{ 'open' if s.status == 'Open' else 'closed' }}"></span>
                     <span>Leg {{ s.display_leg }}</span>
                     <span class="pill-pnl">
-                        {{ s.open_date[:10] }} &rarr; {{ s.last_trade_date[:10] if s.status != 'Open' else 'now' }}
+                        {{ s.open_date|compact_date }} &rarr; {{ s.last_trade_date|compact_date if s.status != 'Open' else 'now' }}
                     </span>
                     <span class="pill-pnl {% if s.combined_pnl >= 0 %}text-positive{% else %}text-negative{% endif %}">
                         {{ money(s.combined_pnl, 0) }}
@@ -2002,11 +2027,14 @@
     </details>
 </div>
 {% include "_story_review_css.html" %}
+{% if review_hidden %}
+<p class="text-muted small mt-2"><a href="{{ request.full_path }}{{ '&' if '?' in request.full_path else '?' }}show=all">Show {{ review_hidden }} earlier trade days</a></p>
+{% endif %}
 {% endif %}
 
 {# First visit keeps a one-time glossary. The detail sections below
    start collapsed for everyone, so the page reads as one story. #}
-{% if first_visit %}
+{% if first_visit and symbol_sector != 'Index' %}
 <p class="pd-lede">
     A <strong>leg</strong> is one open&rarr;close stretch of this position.
     {{ term('Covered Call') }} = a short call backed by 100+ shares you own;
@@ -2213,7 +2241,7 @@
                                     <dt>Instrument</dt><dd>{{ t.instrument_type }}</dd>
                                     <dt>Description</dt><dd>{{ t.description }}</dd>
                                     <dt>Price</dt><dd>{{ money(t.price) }}</dd>
-                                    <dt>Fees</dt><dd>{{ money(t.fees) }}</dd>
+                                    <dt>Fees</dt><dd>{% if t.fees_pending %}— <span class="text-muted">after the nightly sync</span>{% elif t.fees %}{{ money(t.fees) }}{% else %}—{% endif %}</dd>
                                 </dl>
                             </details>
                         </td>
@@ -2229,7 +2257,7 @@
                             {% endif %}
                         </td>
                         <td class="pd-extra" data-label="Price" data-val="{{ t.price }}">{{ money(t.price) }}</td>
-                        <td class="pd-extra" data-label="Fees" data-val="{{ t.fees }}">{{ money(t.fees) }}</td>
+                        <td class="pd-extra" data-label="Fees" data-val="{{ t.fees }}">{% if t.fees_pending %}<span title="Broker fees post with the nightly sync">—</span>{% elif t.fees %}{{ money(t.fees) }}{% else %}—{% endif %}</td>
                         <td data-label="Amount" data-val="{{ t.amount }}" class="{{ 'text-positive' if t.amount >= 0 else 'text-negative' }} fw-semibold">
                             {{ money(t.amount) }}
                         </td>
@@ -2251,6 +2279,9 @@
                 </tfoot>
             </table>
         </div>
+        {% if log_hidden %}
+        <p class="text-muted small mt-2 mb-0"><a href="{{ request.full_path }}{{ '&' if '?' in request.full_path else '?' }}show=all">Show {{ log_hidden }} earlier fills</a></p>
+        {% endif %}
     </div>
 </div>
 {% endif %}
@@ -2418,14 +2449,15 @@
             if (y === null || y === undefined) y = 0;
             markerIndexByDate[m.d] = pts.length;
             pts.push({ x: chartData.dates[i], y: y, _date: m.d });
-            colors.push(MARKER_COLORS[m.k] || '#64748b');
+            colors.push('#5b8cff');
         });
         if (pts.length) {
             markerDataset = {
                 label: 'Trade days',
                 type: 'scatter',
                 data: pts,
-                backgroundColor: colors,
+                backgroundColor: '#5b8cff',
+                pointBackgroundColor: colors,
                 borderColor: '#ffffff',
                 borderWidth: 1.5,
                 pointRadius: 4.5,
@@ -2491,7 +2523,27 @@
         }
     }
 
-    if (chartData.dates && chartData.dates.length > 0) {
+    if (chartData.dates && chartData.dates.length > 0 && document.getElementById('pnlChart')) {
+        function seriesLive(arr) {
+            if (!arr) return false;
+            for (var i = 0; i < arr.length; i++) {
+                var n = Number(arr[i]);
+                if (arr[i] != null && isFinite(n) && Math.abs(n) >= 0.5) return true;
+            }
+            return false;
+        }
+        function seriesSame(a, b) {
+            if (!a || !b || a.length !== b.length) return false;
+            for (var i = 0; i < a.length; i++) {
+                var av = a[i] == null ? 0 : Number(a[i]);
+                var bv = b[i] == null ? 0 : Number(b[i]);
+                if (!isFinite(av) || !isFinite(bv) || Math.abs(av - bv) > 1) return false;
+            }
+            return true;
+        }
+        var showEquity = seriesLive(chartData.equity);
+        var showOptions = seriesLive(chartData.options) && !seriesSame(chartData.options, chartData.total);
+        var showDividends = seriesLive(chartData.dividends);
         var pnlChart = new Chart(document.getElementById('pnlChart'), {
             type: 'line',
             data: {
@@ -2532,6 +2584,7 @@
                         pointHitRadius: 6,
                         borderWidth: 1.5,
                         pointStyle: 'line',
+                        hidden: !showEquity,
                         order: 1
                     },
                     {
@@ -2543,6 +2596,7 @@
                         pointHitRadius: 6,
                         borderWidth: 1.5,
                         pointStyle: 'line',
+                        hidden: !showOptions,
                         order: 2
                     },
                     {
@@ -2554,6 +2608,7 @@
                         pointHitRadius: 6,
                         borderWidth: 1.5,
                         pointStyle: 'line',
+                        hidden: !showDividends,
                         order: 3
                     }
                     {% if has_underlying_price %}
@@ -2682,7 +2737,12 @@
                 scales: {
                     x: {
                         grid: { display: false },
-                        ticks: { maxTicksLimit: 8, maxRotation: 0, autoSkip: true, padding: 8 }
+                        ticks: {
+                            maxTicksLimit: (window.innerWidth || 800) < 520 ? 4 : 8,
+                            maxRotation: 0,
+                            autoSkip: true,
+                            padding: 8
+                        }
                     },
                     y: {
                         type: 'linear',

@@ -60,31 +60,51 @@ bucketed as (
         strategy,
         total_pnl,
 
-        -- DTE bin on dte_at_open (matches Python DTE_BINS exactly).
+        -- DTE bin. 0DTE is its own row. 1–7 keeps the old week
+        -- bucket minus the same-day contracts. Labels match
+        -- _build_option_matrices (real en dashes, not a \\u escape).
         case
-            when dte_at_open between 0 and 7   then '0\u20137'
-            when dte_at_open between 8 and 14  then '8\u201314'
-            when dte_at_open between 15 and 30 then '15\u201330'
-            when dte_at_open between 31 and 60 then '31\u201360'
+            when dte_at_open = 0 then '0DTE'
+            when dte_at_open between 1 and 7   then '1–7'
+            when dte_at_open between 8 and 14  then '8–14'
+            when dte_at_open between 15 and 30 then '15–30'
+            when dte_at_open between 31 and 60 then '31–60'
             else '61+'
         end as dte_label,
 
         case
-            when dte_at_open between 0 and 7   then 0
-            when dte_at_open between 8 and 14  then 1
-            when dte_at_open between 15 and 30 then 2
-            when dte_at_open between 31 and 60 then 3
-            else 4
+            when dte_at_open = 0 then 0
+            when dte_at_open between 1 and 7   then 1
+            when dte_at_open between 8 and 14  then 2
+            when dte_at_open between 15 and 30 then 3
+            when dte_at_open between 31 and 60 then 4
+            else 5
         end as dte_order,
 
-        -- Strike distance as signed % of underlying at open. Half-open bins
-        -- [lo, hi) implemented via ordered `<` thresholds (matches Python).
+        -- Strike distance as signed % of underlying at open.
+        -- Index underlyings and 0DTE use tight bins: ±2% of SPX is
+        -- more than a hundred points, so every scalp landed in one cell.
+        -- Equity options held more than a day keep the wider bins.
         case
-            when underlying_price_at_open is null or underlying_price_at_open <= 0 then '\u2014'
+            when underlying_price_at_open is null or underlying_price_at_open <= 0 then '—'
+            when dte_at_open = 0
+              or underlying_symbol in (
+                    'SPX', 'SPXW', 'XSP', 'NDX', 'NDXP', 'RUT', 'RUTW',
+                    'VIX', 'DJX', 'OEX', 'XEO', 'RVX'
+              )
+            then case
+                when (strike_distance / underlying_price_at_open) * 100 < -1 then '<-1%'
+                when (strike_distance / underlying_price_at_open) * 100 < -0.5 then '-1 to -0.5%'
+                when (strike_distance / underlying_price_at_open) * 100 < -0.15 then '-0.5 to -0.15%'
+                when (strike_distance / underlying_price_at_open) * 100 < 0.15 then 'ATM ±0.15%'
+                when (strike_distance / underlying_price_at_open) * 100 < 0.5 then '+0.15 to +0.5%'
+                when (strike_distance / underlying_price_at_open) * 100 < 1 then '+0.5 to +1%'
+                else '>+1%'
+            end
             when (strike_distance / underlying_price_at_open) * 100 < -10 then '<-10%'
             when (strike_distance / underlying_price_at_open) * 100 < -5  then '-10 to -5%'
             when (strike_distance / underlying_price_at_open) * 100 < -2  then '-5 to -2%'
-            when (strike_distance / underlying_price_at_open) * 100 < 2   then 'ATM \u00b12%'
+            when (strike_distance / underlying_price_at_open) * 100 < 2   then 'ATM ±2%'
             when (strike_distance / underlying_price_at_open) * 100 < 5   then '+2 to +5%'
             when (strike_distance / underlying_price_at_open) * 100 < 10  then '+5 to +10%'
             else '>+10%'
@@ -92,6 +112,20 @@ bucketed as (
 
         case
             when underlying_price_at_open is null or underlying_price_at_open <= 0 then 7
+            when dte_at_open = 0
+              or underlying_symbol in (
+                    'SPX', 'SPXW', 'XSP', 'NDX', 'NDXP', 'RUT', 'RUTW',
+                    'VIX', 'DJX', 'OEX', 'XEO', 'RVX'
+              )
+            then case
+                when (strike_distance / underlying_price_at_open) * 100 < -1 then 0
+                when (strike_distance / underlying_price_at_open) * 100 < -0.5 then 1
+                when (strike_distance / underlying_price_at_open) * 100 < -0.15 then 2
+                when (strike_distance / underlying_price_at_open) * 100 < 0.15 then 3
+                when (strike_distance / underlying_price_at_open) * 100 < 0.5 then 4
+                when (strike_distance / underlying_price_at_open) * 100 < 1 then 5
+                else 6
+            end
             when (strike_distance / underlying_price_at_open) * 100 < -10 then 0
             when (strike_distance / underlying_price_at_open) * 100 < -5  then 1
             when (strike_distance / underlying_price_at_open) * 100 < -2  then 2

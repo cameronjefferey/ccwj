@@ -19,7 +19,7 @@ import time
 from datetime import datetime, date, timedelta  # noqa: F401
 
 import pandas as pd
-from flask import render_template, request, redirect, url_for, flash, jsonify, make_response
+from flask import abort, render_template, request, redirect, url_for, flash, jsonify, make_response
 from flask_login import login_required, current_user
 from urllib.parse import quote_plus
 
@@ -68,6 +68,7 @@ from app.pnl_charts import (
     _snap_position_chart_terminal_to_breakdown,
     _synthetic_cumulative_pnl_for_position,
 )
+from app.symbol_sql import bind_symbol, canonical_symbol
 from app.routes import (
     _account_label_map,
     _bq_parallel,
@@ -91,6 +92,8 @@ _log = logging.getLogger(__name__)
 _NOT_PLACED_TRADE_ACTIONS = frozenset({
     "dividend_reinvest", "dividend", "cash_transfer",
     "margin_interest", "credit_interest", "adr_fee",
+    # An expiration is the contract ending, not a trade the person placed.
+    "option_expired",
 })
 
 
@@ -526,6 +529,77 @@ def _resolve_win_loss(
     if leg_filtered or summary_empty:
         return _wl_from_closed_frames(closed_legs_df, closed_equity_df)
     return int(summary_winners or 0), int(summary_losers or 0)
+
+
+def _sync_headline_with_legs(kpis, outcomes):
+    """Header win rate is the legs table, one result per real trade."""
+    if kpis is None:
+        return kpis
+    wins = sum(1 for row in outcomes or [] if row.get("is_winner") is True)
+    losses = sum(1 for row in outcomes or [] if row.get("is_winner") is False)
+    decided = wins + losses
+    kpis["num_winners"] = wins
+    kpis["num_losers"] = losses
+    kpis["win_rate"] = (wins / decided) if decided else None
+    return kpis
+
+
+def _align_structure_names(strategy_rows, matrices):
+    """One structure name on this page when every vertical in the family agrees."""
+    rename = {}
+    for row in strategy_rows or []:
+        specific = str(row.get("structure_name") or "").strip()
+        family = str(row.get("strategy") or "").strip()
+        if specific and family and specific != family:
+            rename[family] = specific
+    for mat in matrices or []:
+        family = str(mat.get("strategy") or "")
+        if family in rename:
+            mat["strategy"] = rename[family]
+    return matrices
+
+
+_LEGS_PAGE = 40
+_LOG_PAGE = 40
+_REVIEW_PAGE = 12
+
+
+def _limited_rows(rows, limit, show_all):
+    rows = list(rows or [])
+    if show_all or len(rows) <= limit:
+        return rows, 0
+    return rows[:limit], len(rows) - limit
+
+
+def _present_fill(row, today):
+    """Readable contract text, and don't show a fee the broker hasn't posted."""
+    from app.option_formatting import parse_occ
+
+    desc = str(row.get("description") or "").strip()
+    symbol = str(row.get("trade_symbol") or "").strip()
+    parsed = parse_occ(desc) or parse_occ(symbol)
+    raw = desc.replace(" ", "")
+    if parsed and raw and " " not in desc and len(raw) >= 12:
+        side = "call" if parsed.get("cp") == "C" else "put"
+        strike = parsed.get("strike")
+        try:
+            strike_txt = f"{float(strike):g}"
+        except (TypeError, ValueError):
+            strike_txt = str(strike or "")
+        row["description"] = (
+            f"{parsed['root']} {int(parsed['mm'])}/{int(parsed['dd'])} "
+            f"{strike_txt} {side}"
+        )
+        row["contract_pending"] = True
+    fees = row.get("fees")
+    try:
+        fees_n = float(fees) if fees is not None and fees == fees else 0.0
+    except (TypeError, ValueError):
+        fees_n = 0.0
+    trade_day = str(row.get("trade_date") or "")[:10]
+    if abs(fees_n) < 0.005 and trade_day and trade_day == str(today):
+        row["fees_pending"] = True
+    return row
 
 
 def _resolve_trade_count(summary_count, placed_fills, closed_legs_df, closed_equity_df):
@@ -1135,7 +1209,7 @@ def _breakdown_footer(breakdown_rows):
 POSITION_SUMMARY_QUERY = """
     SELECT *
     FROM `ccwj-dbt.analytics.positions_summary`
-    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM(@symbol))
     {tenant_filter}
     ORDER BY account, strategy
 """
@@ -1175,7 +1249,7 @@ POSITION_TRADES_QUERY = """
         AND (d.user_id IS NOT DISTINCT FROM h.user_id)
         AND d.trade_date         = h.trade_date
         AND d.underlying_symbol  = h.underlying_symbol
-        AND UPPER(TRIM(COALESCE(d.underlying_symbol, ''))) = UPPER(TRIM('{symbol}'))
+        AND UPPER(TRIM(COALESCE(d.underlying_symbol, ''))) = UPPER(TRIM(@symbol))
         AND ABS(COALESCE(h.quantity, 0) - COALESCE(d.quantity, 0)) < 1e-9
         -- Same share count is not enough: two drip candidates (or a
         -- real fractional buy) can share a quantity and fan one history
@@ -1183,8 +1257,8 @@ POSITION_TRADES_QUERY = """
         AND ABS(ABS(COALESCE(h.amount, 0)) - ABS(COALESCE(d.amount, 0))) < 0.02
     WHERE h.trade_date IS NOT NULL
       AND (
-        UPPER(TRIM(COALESCE(h.underlying_symbol, ''))) = UPPER(TRIM('{symbol}'))
-        OR UPPER(TRIM(SPLIT(COALESCE(h.trade_symbol, ''), ' ')[SAFE_OFFSET(0)])) = UPPER(TRIM('{symbol}'))
+        UPPER(TRIM(COALESCE(h.underlying_symbol, ''))) = UPPER(TRIM(@symbol))
+        OR UPPER(TRIM(SPLIT(COALESCE(h.trade_symbol, ''), ' ')[SAFE_OFFSET(0)])) = UPPER(TRIM(@symbol))
       )
     {tenant_filter}
     ORDER BY h.trade_date DESC
@@ -1222,7 +1296,7 @@ POSITION_CURRENT_QUERY = """
         -- chart / Strategy Breakdown instead of tripping the invariant card.
         option_realized_pnl
     FROM `ccwj-dbt.analytics.int_enriched_current`
-    WHERE UPPER(TRIM(COALESCE(underlying_symbol, ''))) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(COALESCE(underlying_symbol, ''))) = UPPER(TRIM(@symbol))
     {tenant_filter}
 """
 
@@ -1256,7 +1330,7 @@ POSITION_CLOSED_LEGS_QUERY = """
      AND sc.user_id IS NOT DISTINCT FROM oc.user_id
     WHERE sc.status = 'Closed'
       AND sc.trade_group_type = 'option_contract'
-      AND UPPER(TRIM(COALESCE(sc.symbol, ''))) = UPPER(TRIM('{symbol}'))
+      AND UPPER(TRIM(COALESCE(sc.symbol, ''))) = UPPER(TRIM(@symbol))
     {sc_tenant_filter}
 """
 
@@ -1276,7 +1350,7 @@ POSITION_CLOSED_EQUITY_QUERY = """
         realized_pnl,
         description
     FROM `ccwj-dbt.analytics.int_closed_equity_legs`
-    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM(@symbol))
     {tenant_filter}
 """
 
@@ -1303,7 +1377,7 @@ POSITION_LEGS_QUERY = """
         display_leg_num,
         days_held
     FROM `ccwj-dbt.analytics.int_position_legs`
-    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM(@symbol))
     {tenant_filter}
     ORDER BY account, tenant_id, display_leg_num
 """
@@ -1318,7 +1392,7 @@ POSITION_ACCOUNTS_QUERY = """
         tenant_id,
         account
     FROM `ccwj-dbt.analytics.int_position_legs`
-    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM(@symbol))
     {tenant_filter}
 """
 
@@ -1366,7 +1440,7 @@ POSITION_MATRIX_QUERY = """
         wins,
         sum_pnl
     FROM `ccwj-dbt.analytics.mart_option_win_matrix`
-    WHERE UPPER(TRIM(COALESCE(underlying_symbol, ''))) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(COALESCE(underlying_symbol, ''))) = UPPER(TRIM(@symbol))
     {tenant_filter}
 """
 
@@ -1387,7 +1461,7 @@ POSITION_EARNINGS_QUERY = """
         earnings_window_start,
         earnings_window_end
     FROM `ccwj-dbt.analytics.stg_earnings_calendar`
-    WHERE UPPER(TRIM(symbol)) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(symbol)) = UPPER(TRIM(@symbol))
       AND next_earnings_date >= DATE_SUB(CURRENT_DATE(), INTERVAL 1 DAY)
     ORDER BY next_earnings_date
     LIMIT 1
@@ -1692,11 +1766,14 @@ def _fetch_int_strategy_classification_by_symbol(
         realized_pnl, unrealized_pnl, trade_group_type, is_winner,
         premium_received, premium_paid, days_in_trade, open_date, close_date
     FROM `ccwj-dbt.analytics.int_strategy_classification`
-    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM('{safe_symbol}'))
+    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM(@symbol))
     {acct}
     """
     try:
-        df = cached_query_df(client, sql, label="strategy_classification_fallback")
+        bound, cfg = bind_symbol(sql, safe_symbol)
+        df = cached_query_df(
+            client, bound, job_config=cfg, label="strategy_classification_fallback",
+        )
     except Exception as exc:
         app.logger.exception(
             "int_strategy_classification by symbol failed for %s: %s", safe_symbol, exc
@@ -1741,11 +1818,14 @@ def _fetch_closed_option_legs_from_classification(
     FROM `ccwj-dbt.analytics.int_strategy_classification` sc
     WHERE sc.status = 'Closed'
       AND sc.trade_group_type = 'option_contract'
-      AND UPPER(TRIM(COALESCE(sc.symbol, ''))) = UPPER(TRIM('{safe_symbol}'))
+      AND UPPER(TRIM(COALESCE(sc.symbol, ''))) = UPPER(TRIM(@symbol))
     {acct}
     """
     try:
-        df = cached_query_df(client, sql, label="closed_option_legs_fallback")
+        bound, cfg = bind_symbol(sql, safe_symbol)
+        df = cached_query_df(
+            client, bound, job_config=cfg, label="closed_option_legs_fallback",
+        )
     except Exception as exc:
         app.logger.exception(
             "closed option legs fallback (classification) failed for %s: %s",
@@ -2128,11 +2208,12 @@ def _compute_breakdown_by_type(
                 div_df = dividends_df
             else:
                 tenant_filter = _tenant_sql_and(tenant_scope)
+                div_sql, div_cfg = bind_symbol(
+                    POSITION_DIVIDENDS_QUERY.format(tenant_filter=tenant_filter),
+                    safe_symbol,
+                )
                 div_df = cached_query_df(
-                    client,
-                    POSITION_DIVIDENDS_QUERY.format(
-                        symbol=safe_symbol, tenant_filter=tenant_filter
-                    ),
+                    client, div_sql, job_config=div_cfg, label="position_dividends",
                 )
             # Belt-and-suspenders tenancy guard. The SQL is already user_id +
             # account scoped via _account_sql_and, but the BQ-tenant rule
@@ -2281,7 +2362,7 @@ def _premium_totals_from_closed_options(closed_legs_df: pd.DataFrame) -> tuple:
 POSITION_DIVIDENDS_QUERY = """
     SELECT account, tenant_id, user_id, symbol, trade_date, amount
     FROM `ccwj-dbt.analytics.int_dividend_events`
-    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM(@symbol))
     {tenant_filter}
 """
 
@@ -2294,7 +2375,7 @@ POSITION_OPENING_BALANCES_QUERY = """
     SELECT account, tenant_id, user_id, symbol, opening_date,
            first_trade_date, opening_qty, price_source, est_amount
     FROM `ccwj-dbt.analytics.int_opening_balances`
-    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM(@symbol))
     {tenant_filter}
 """
 
@@ -2305,7 +2386,7 @@ POSITION_OPENING_BALANCES_QUERY = """
 POSITION_SPLITS_QUERY = """
     SELECT symbol, split_date, split_ratio
     FROM `ccwj-dbt.analytics.stg_split_events`
-    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM(@symbol))
     ORDER BY split_date
 """
 
@@ -2339,11 +2420,25 @@ from app.held_chart import (  # noqa: E402
 )
 
 
-def position_detail_query_batch(safe_symbol, tenant_scope, all_owned_scope):
+def _position_sql(sql, symbol, **fmt):
+    """Format tenant clauses, then bind ``@symbol`` when the text uses it."""
+    rendered = sql.format(**fmt) if fmt else sql
+    if "@symbol" in rendered:
+        return bind_symbol(rendered, symbol)
+    return rendered
+
+
+# Existence check. An unknown ticker stops after these three reads.
+_POSITION_PROBE_KEYS = ("summary", "trades", "current")
+
+
+def position_detail_query_batch(symbol, tenant_scope, all_owned_scope):
     """The tenant-scoped Position Detail parallel batch.
 
     Shared by the view and the cache warmer so warmed keys match a request.
-    ``safe_symbol`` is already SQL-escaped (``'`` → ``''``).
+    ``symbol`` is the canonical uppercase ticker. Queries that filter on it
+    carry ``@symbol`` as a query parameter — the value is not interpolated.
+    Values are either a SQL string or ``(sql, job_config)``.
     """
     from app.upload import symbol_defaults_to_crypto
 
@@ -2352,49 +2447,49 @@ def position_detail_query_batch(safe_symbol, tenant_scope, all_owned_scope):
     _pos_sc_acct = _tenant_sql_and(tenant_scope, col="sc.tenant_id")
     _pos_h_acct = _tenant_sql_and(tenant_scope, col="h.tenant_id")
     queries = {
-        "summary": POSITION_SUMMARY_QUERY.format(
-            symbol=safe_symbol, tenant_filter=_pos_acct
+        "summary": _position_sql(
+            POSITION_SUMMARY_QUERY, symbol, tenant_filter=_pos_acct
         ),
-        "trades": POSITION_TRADES_QUERY.format(
-            symbol=safe_symbol, tenant_filter=_pos_h_acct
+        "trades": _position_sql(
+            POSITION_TRADES_QUERY, symbol, tenant_filter=_pos_h_acct
         ),
-        "current": POSITION_CURRENT_QUERY.format(
-            symbol=safe_symbol, tenant_filter=_pos_acct
+        "current": _position_sql(
+            POSITION_CURRENT_QUERY, symbol, tenant_filter=_pos_acct
         ),
-        "closed_legs": POSITION_CLOSED_LEGS_QUERY.format(
-            symbol=safe_symbol, sc_tenant_filter=_pos_sc_acct
+        "closed_legs": _position_sql(
+            POSITION_CLOSED_LEGS_QUERY, symbol, sc_tenant_filter=_pos_sc_acct
         ),
-        "closed_equity": POSITION_CLOSED_EQUITY_QUERY.format(
-            symbol=safe_symbol, tenant_filter=_pos_acct
+        "closed_equity": _position_sql(
+            POSITION_CLOSED_EQUITY_QUERY, symbol, tenant_filter=_pos_acct
         ),
-        "matrix": POSITION_MATRIX_QUERY.format(
-            symbol=safe_symbol, tenant_filter=_pos_acct
+        "matrix": _position_sql(
+            POSITION_MATRIX_QUERY, symbol, tenant_filter=_pos_acct
         ),
-        "legs": POSITION_LEGS_QUERY.format(
-            symbol=safe_symbol, tenant_filter=_pos_acct
+        "legs": _position_sql(
+            POSITION_LEGS_QUERY, symbol, tenant_filter=_pos_acct
         ),
-        "accounts_all": POSITION_ACCOUNTS_QUERY.format(
-            symbol=safe_symbol, tenant_filter=_pos_all_acct
+        "accounts_all": _position_sql(
+            POSITION_ACCOUNTS_QUERY, symbol, tenant_filter=_pos_all_acct
         ),
-        "tabs": SYMBOL_TABS_QUERY.format(tenant_filter=_pos_acct),
-        "earnings": POSITION_EARNINGS_QUERY.format(symbol=safe_symbol),
-        "chart": CHART_DATA_QUERY.format(
-            symbol=safe_symbol, tenant_filter=_pos_acct
+        "tabs": _position_sql(SYMBOL_TABS_QUERY, symbol, tenant_filter=_pos_acct),
+        "earnings": _position_sql(POSITION_EARNINGS_QUERY, symbol),
+        "chart": _position_sql(
+            CHART_DATA_QUERY, symbol, tenant_filter=_pos_acct
         ),
-        "splits": POSITION_SPLITS_QUERY.format(symbol=safe_symbol),
-        "execution": POSITION_EXECUTION_QUERY.format(
-            symbol=safe_symbol, tenant_filter=_pos_acct
+        "splits": _position_sql(POSITION_SPLITS_QUERY, symbol),
+        "execution": _position_sql(
+            POSITION_EXECUTION_QUERY, symbol, tenant_filter=_pos_acct
         ),
-        "opening": POSITION_OPENING_BALANCES_QUERY.format(
-            symbol=safe_symbol, tenant_filter=_pos_acct
+        "opening": _position_sql(
+            POSITION_OPENING_BALANCES_QUERY, symbol, tenant_filter=_pos_acct
         ),
         # Underlying closes and option marks are NOT in this batch.
         # fetch_held_series loads them on their own and swallows errors
         # so a bad marks/price query cannot blank this page.
     }
-    if not symbol_defaults_to_crypto(safe_symbol):
-        queries["dividends"] = POSITION_DIVIDENDS_QUERY.format(
-            symbol=safe_symbol, tenant_filter=_pos_acct
+    if not symbol_defaults_to_crypto(symbol):
+        queries["dividends"] = _position_sql(
+            POSITION_DIVIDENDS_QUERY, symbol, tenant_filter=_pos_acct
         )
     return queries
 
@@ -2553,8 +2648,19 @@ def position_detail(symbol):
     # toggle — hero + one review sentence + chart stay up front. Every
     # subsequent visit (same or different symbol) renders fully expanded.
     first_visit = not request.cookies.get("ht_pd_seen")
-    # Escape symbol for SQL (prevent injection)
-    safe_symbol = symbol.replace("'", "''")
+    canon = canonical_symbol(symbol)
+    if canon is None:
+        abort(404)
+    if symbol != canon:
+        target = url_for("position_detail", symbol=canon)
+        qs = request.query_string.decode()
+        if qs:
+            target = f"{target}?{qs}"
+        return redirect(target, code=302)
+    symbol = canon
+    # Canonical ticker. Queries bind it as @symbol; this name stays so the
+    # rest of the page can pass the same string into helpers.
+    safe_symbol = symbol
 
     # `_tenant_sql_and` scopes by broker-stable `tenant_id`; `?account=`
     # maps to tenant_ids via `_tenants_for_scope`. Resolve that before
@@ -2583,7 +2689,22 @@ def position_detail(symbol):
         _is_crypto = symbol_defaults_to_crypto(safe_symbol)
         _pos_queries = position_detail_query_batch(
             safe_symbol, tenant_scope, all_owned_scope)
-        dfs = _bq_parallel(client, _pos_queries)
+        # Unknown tickers stop after the existence read. A symbol with
+        # rows still loads the rest of the batch (cache keys match the warmer).
+        _probe = {k: _pos_queries[k] for k in _POSITION_PROBE_KEYS}
+        _rest = {
+            k: v for k, v in _pos_queries.items() if k not in _POSITION_PROBE_KEYS
+        }
+        dfs = _bq_parallel(client, _probe)
+
+        def _frame_empty(frame):
+            return frame is None or getattr(frame, "empty", True)
+
+        if all(_frame_empty(dfs.get(k)) for k in _POSITION_PROBE_KEYS):
+            for key in _rest:
+                dfs[key] = pd.DataFrame()
+        elif _rest:
+            dfs.update(_bq_parallel(client, _rest))
         summary_df = dfs["summary"]
         trades_df = dfs["trades"]
         current_df = dfs["current"]
@@ -2613,12 +2734,13 @@ def position_detail(symbol):
         accounts_all_df = _df_normalize_account_column(accounts_all_df)
         tabs_df = _df_normalize_account_column(tabs_df)
     except Exception as exc:
+        app.logger.exception("position detail failed for %s", symbol)
         return render_template(
             "position_detail.html",
             title=symbol,
             symbol=symbol,
             paper_orders=paper_orders,
-            error=str(exc),
+            error="We couldn't load this position. Try again in a moment.",
             first_visit=False,
             kpis={},
             strategy_rows=[],
@@ -3593,12 +3715,14 @@ def position_detail(symbol):
     # Disambiguate each trade's Account cell by tenant_id (same reason as the
     # Strategy Breakdown — all of a user's "Schwab Account" tenants share one
     # broker label). `_tenant_labels` was built above for strategy_rows.
+    _fill_today = user_local_today()
     for _t in trades:
         _tid = _t.get("tenant_id")
         _t["account_display"] = (
             (_tenant_labels.get(_tid) if _tid else None)
             or _norm_account_label(_t.get("account"))
         )
+        _present_fill(_t, _fill_today)
     trades = collapse_raw_trade_log(trades)
 
     # Current positions
@@ -4054,6 +4178,10 @@ def position_detail(symbol):
     # protective leg stays inside the expand, not as its own red loss.
     trade_outcomes = group_vertical_spreads(trade_outcomes)
     annotate_strategy_structures(strategy_rows, trade_outcomes)
+    # Headline win rate is the legs table: one result per real trade
+    # (a spread is one, a single is one). The mart's coarser same-day
+    # bucket is not what this header shows.
+    _sync_headline_with_legs(kpis, trade_outcomes)
 
     # ── Story mode: narrative timeline + chart event markers ─────────
     # Built from the ALREADY tenant- and leg-filtered trades_df; dividends
@@ -4238,6 +4366,26 @@ def position_detail(symbol):
     except Exception:
         app.logger.exception("all-in cost failed for %s", safe_symbol)
         all_in_costs = []
+    _align_structure_names(strategy_rows, option_matrices)
+    _show_all = request.args.get("show") == "all"
+    trade_outcomes, legs_hidden = _limited_rows(
+        trade_outcomes, _LEGS_PAGE, _show_all)
+    trades, log_hidden = _limited_rows(trades, _LOG_PAGE, _show_all)
+    _review_days = [
+        item for item in (story_days or [])
+        if isinstance(item, dict) and item.get("type") == "day"
+    ]
+    if not _show_all and len(_review_days) > _REVIEW_PAGE:
+        _keep = {id(item) for item in _review_days[-_REVIEW_PAGE:]}
+        review_hidden = len(_review_days) - _REVIEW_PAGE
+        story_days = [
+            item for item in story_days
+            if not isinstance(item, dict)
+            or item.get("type") != "day"
+            or id(item) in _keep
+        ]
+    else:
+        review_hidden = 0
     resp = make_response(render_template(
         "position_detail.html",
         title=symbol,
@@ -4253,6 +4401,9 @@ def position_detail(symbol):
         breakdown_totals=breakdown_totals,
         breakdown_fees_total=round(breakdown_fees_total, 2),
         trades=trades,
+        log_hidden=log_hidden,
+        legs_hidden=legs_hidden,
+        review_hidden=review_hidden,
         history_before_open=history_before_open,
         history_hint=history_hint,
         trade_outcomes=trade_outcomes,
@@ -4595,9 +4746,6 @@ def compose_position_peek(symbol, summary_df, current_df, label_map=None,
     }
 
 
-_PEEK_SYMBOL_RE = re.compile(r"^[A-Za-z0-9.\-]{1,16}$")
-
-
 @app.route("/api/position/<symbol>/peek")
 @login_required
 @limiter.limit("120 per minute; 2000 per hour")
@@ -4610,22 +4758,23 @@ def position_peek(symbol):
     bounce = _redirect_if_no_accounts()
     if bounce:
         return jsonify({"error": "no_accounts"}), 403
-    if not _PEEK_SYMBOL_RE.match(symbol or ""):
+    canon = canonical_symbol(symbol)
+    if canon is None:
         return jsonify({"error": "not_found"}), 404
-
-    safe_symbol = symbol.replace("'", "''")
+    symbol = canon
+    safe_symbol = symbol
     selected_account = request.args.get("account", "").strip()
     tenant_ids = _tenants_for_scope(selected_account)
     tenant_filter = _tenant_sql_and(tenant_ids)
     client = get_bigquery_client()
     try:
         batch = _bq_parallel(client, {
-            "summary": POSITION_SUMMARY_QUERY.format(
-                symbol=safe_symbol, tenant_filter=tenant_filter),
-            "current": POSITION_CURRENT_QUERY.format(
-                symbol=safe_symbol, tenant_filter=tenant_filter),
-            "execution": POSITION_EXECUTION_QUERY.format(
-                symbol=safe_symbol, tenant_filter=tenant_filter),
+            "summary": _position_sql(
+                POSITION_SUMMARY_QUERY, safe_symbol, tenant_filter=tenant_filter),
+            "current": _position_sql(
+                POSITION_CURRENT_QUERY, safe_symbol, tenant_filter=tenant_filter),
+            "execution": _position_sql(
+                POSITION_EXECUTION_QUERY, safe_symbol, tenant_filter=tenant_filter),
         })
     except Exception as exc:
         _log.warning("position peek query failed for %s: %s", symbol, exc)

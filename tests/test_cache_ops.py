@@ -351,8 +351,10 @@ def test_position_detail_batch_includes_trades_and_chart():
         "JPM", ["snaptrade:abc"], ["snaptrade:abc"])
     assert "trades" in batch
     assert "chart" in batch
-    assert "int_drip_fills" in batch["trades"]
-    assert "UPPER(TRIM('{symbol}'))" in batch["trades"] or "JPM" in batch["trades"]
+    trades_sql = batch["trades"][0] if isinstance(batch["trades"], tuple) else batch["trades"]
+    assert "int_drip_fills" in trades_sql
+    assert "@symbol" in trades_sql
+    assert "JPM" not in trades_sql
 
 
 # ---------------------------------------------------------------------------

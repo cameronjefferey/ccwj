@@ -31,11 +31,51 @@ symbol_meta as (
 ),
 
 ---------------------------------------------------------------------
--- One win/loss per outcome. A same-day spread (both legs share
--- open_date and expiry) is one outcome. Standalone contracts and
--- equity sessions stay one row each (trade_symbol is unique).
--- $0 rounds to neither.
+-- One win/loss per real trade. A spread, strangle, or condor is one
+-- result: legs opened the same day for the same expiry pair by strike
+-- order (short #1 with long #1, and so on). Two structures that day
+-- are two results. Standalone contracts and equity sessions stay one
+-- row each (trade_symbol is unique). $0 rounds to neither.
+-- P&L is still the sum of the legs — only the win/loss count changes.
 ---------------------------------------------------------------------
+leg_units as (
+    select
+        ranked.*,
+        case
+            when ranked.strategy in (
+                'Call Spread', 'Put Spread', 'Iron Condor',
+                'Diagonal Call Spread', 'Diagonal Put Spread',
+                'Straddle', 'Strangle'
+            )
+            then concat(
+                coalesce(cast(ranked.open_date as string), ''),
+                '|',
+                coalesce(cast(ranked.option_expiry as string), ''),
+                '|',
+                cast(ranked.side_rn as string)
+            )
+            else ranked.trade_symbol
+        end as unit_key
+    from (
+        select
+            classified.*,
+            row_number() over (
+                partition by
+                    tenant_id, account, user_id, symbol, strategy,
+                    open_date, option_expiry,
+                    case
+                        when strategy in ('Straddle', 'Strangle')
+                            then coalesce(option_type, '')
+                        when strategy = 'Iron Condor'
+                            then concat(coalesce(option_type, ''), coalesce(direction, ''))
+                        else coalesce(direction, '')
+                    end
+                order by option_strike, trade_symbol
+            ) as side_rn
+        from classified
+    ) ranked
+),
+
 outcome_units as (
     select
         tenant_id,
@@ -43,22 +83,10 @@ outcome_units as (
         user_id,
         symbol,
         strategy,
-        case
-            when strategy in (
-                'Call Spread', 'Put Spread', 'Iron Condor',
-                'Diagonal Call Spread', 'Diagonal Put Spread',
-                'Straddle', 'Strangle'
-            )
-            then concat(
-                coalesce(cast(open_date as string), ''),
-                '|',
-                coalesce(cast(option_expiry as string), '')
-            )
-            else trade_symbol
-        end as unit_key,
+        unit_key,
         logical_and(status = 'Closed') as unit_closed,
         sum(total_pnl) as unit_pnl
-    from classified
+    from leg_units
     group by 1, 2, 3, 4, 5, 6
 ),
 

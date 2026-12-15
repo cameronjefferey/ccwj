@@ -791,7 +791,7 @@ class _StubBQClient:
     def __init__(self, dividends_df):
         self._dividends = dividends_df
 
-    def query(self, _sql):
+    def query(self, _sql, job_config=None):
         outer = self
 
         class _Job:
@@ -1035,7 +1035,7 @@ def test_breakdown_by_type_dividend_query_failure_is_non_fatal():
     The breakdown card should still render with a 0-dividend row."""
 
     class _FailingClient:
-        def query(self, _sql):
+        def query(self, _sql, job_config=None):
             class _Job:
                 def to_dataframe(self_inner):
                     raise RuntimeError("simulated BQ schema drift")

@@ -484,6 +484,15 @@ straddle_legs as (
             and a.direction         = b.direction
             and a.option_type      != b.option_type
             and abs(date_diff(a.open_date, b.open_date, day)) <= 3
+            -- Same-day expiry buys are separate scalps. Date-only fills
+            -- cannot show that a call buy and a put buy were one
+            -- structure. Longer-dated strangles (open before expiry)
+            -- and short strangles stay paired.
+            and not (
+                a.direction = 'Bought'
+                and a.open_date = a.option_expiry
+                and b.open_date = b.option_expiry
+            )
     )
     where rn = 1
 ),

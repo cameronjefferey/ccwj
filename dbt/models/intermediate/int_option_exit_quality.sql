@@ -220,12 +220,28 @@ select
         else g.intrinsic_at_expiry <= 0
     end as expired_worthless,
 
-    -- Gradeable early close: an explicit BTC/STC before expiry with a
-    -- known expiry outcome and real opened quantity.
+    -- Gradeable close: an explicit BTC/STC with a known expiry outcome
+    -- and real opened quantity. A close before expiry is graded as soon
+    -- as the expiry price exists. A same-day close (including 0DTE) waits
+    -- until that session's settlement close is final: a prior New York
+    -- date, or today at/after 4:15pm ET once the close is in the price
+    -- table. An intraday print must not grade the trade.
     (g.close_type = 'Closed'
-     and g.close_date < g.option_expiry
      and g.intrinsic_at_expiry is not null
-     and g.contracts > 0) as gradeable_early_close,
+     and g.contracts > 0
+     and (
+        g.close_date < g.option_expiry
+        or (
+            g.close_date = g.option_expiry
+            and (
+                g.option_expiry < current_date('America/New_York')
+                or (
+                    g.option_expiry = current_date('America/New_York')
+                    and current_time('America/New_York') >= time '16:15:00'
+                )
+            )
+        )
+     )) as gradeable_early_close,
 
     -- What closing early gained (+) or gave up (−) vs settling at
     -- expiry. closing_cash = cost_to_close + proceeds_from_close (BTC
@@ -233,9 +249,21 @@ select
     -- signed intrinsic. See model header for the derivation.
     case
         when g.close_type = 'Closed'
-         and g.close_date < g.option_expiry
          and g.intrinsic_at_expiry is not null
          and g.contracts > 0
+         and (
+            g.close_date < g.option_expiry
+            or (
+                g.close_date = g.option_expiry
+                and (
+                    g.option_expiry < current_date('America/New_York')
+                    or (
+                        g.option_expiry = current_date('America/New_York')
+                        and current_time('America/New_York') >= time '16:15:00'
+                    )
+                )
+            )
+         )
         then round(
             (coalesce(g.cost_to_close, 0) + coalesce(g.proceeds_from_close, 0))
             - (case

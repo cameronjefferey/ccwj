@@ -226,7 +226,8 @@ contract_summary as (
             when o.action in ('option_buy_to_close', 'option_sell_to_close') then 'Closed'
         end) as close_type,
 
-        count(*) as num_trades,
+        -- Expirations are the contract ending, not a trade placed.
+        countif(o.action != 'option_expired') as num_trades,
 
         -- Offset round-trip with no explicit close action. Alpaca
         -- activities omit open/close metadata (both legs land as "to

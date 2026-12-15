@@ -94,7 +94,7 @@ POSITION_EXECUTION_QUERY = """
     WITH quality AS (
         SELECT *
         FROM `ccwj-dbt.analytics.int_option_exit_quality`
-        WHERE symbol = '{symbol}'
+        WHERE UPPER(TRIM(symbol)) = UPPER(TRIM(@symbol))
         {tenant_filter}
     ),
 """ + _EXECUTION_CLOSE_PRICE_CTE + """

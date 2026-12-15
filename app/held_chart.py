@@ -42,7 +42,7 @@ UNDERLYING_CLOSES_QUERY = """
         date,
         ANY_VALUE(close_price) AS close_price
     FROM `ccwj-dbt.analytics.stg_daily_prices`
-    WHERE UPPER(TRIM(symbol)) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(symbol)) = UPPER(TRIM(@symbol))
       AND date IS NOT NULL
       AND close_price IS NOT NULL
     GROUP BY date
@@ -60,7 +60,7 @@ OPTION_MARKS_QUERY = """
         market_value,
         quantity
     FROM `ccwj-dbt.analytics.int_option_marks_daily`
-    WHERE UPPER(TRIM(underlying_symbol)) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(underlying_symbol)) = UPPER(TRIM(@symbol))
     {tenant_filter}
 """
 
@@ -76,13 +76,16 @@ def fetch_held_series(client, safe_symbol, tenant_filter):
     value (or disappears). Never raises.
     """
     from app.query_cache import cached_query_df
+    from app.symbol_sql import bind_symbol
 
     closes = pd.DataFrame()
     marks = pd.DataFrame()
     try:
+        closes_sql, closes_cfg = bind_symbol(UNDERLYING_CLOSES_QUERY, safe_symbol)
         frame = cached_query_df(
             client,
-            UNDERLYING_CLOSES_QUERY.format(symbol=safe_symbol),
+            closes_sql,
+            job_config=closes_cfg,
             label="underlying_closes",
         )
         if frame is not None:
@@ -92,11 +95,14 @@ def fetch_held_series(client, safe_symbol, tenant_filter):
             "if-held underlying closes failed for %s: %s", safe_symbol, exc
         )
     try:
+        marks_sql, marks_cfg = bind_symbol(
+            OPTION_MARKS_QUERY.format(tenant_filter=tenant_filter or ""),
+            safe_symbol,
+        )
         frame = cached_query_df(
             client,
-            OPTION_MARKS_QUERY.format(
-                symbol=safe_symbol, tenant_filter=tenant_filter or ""
-            ),
+            marks_sql,
+            job_config=marks_cfg,
             label="option_marks",
         )
         if frame is not None:

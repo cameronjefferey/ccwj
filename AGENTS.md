@@ -582,7 +582,14 @@ What's working:
   equity session_id. Old session_id-based filter spilled equity into
   the wrong leg's tables.
 - Cumulative P&L chart with equity, options, dividends, total lines + stock price overlay
-- Win/Loss Matrix (DTE vs Strike Distance) per strategy
+- Win/Loss Matrix (DTE vs Strike Distance) per strategy. 0DTE and
+  index underlyings use tighter moneyness bins and a 0DTE row; equity
+  options held more than a day keep the wider bins. The matrix starts
+  closed. The headline win rate matches the legs table (a spread is
+  one result, a single is one). Same-day 0DTE call buys and put buys
+  stay Long Call and Long Put. A same-day close is graded for If-held
+  only after that session's settlement close is final (4:15pm ET).
+  Expirations are not trades. Credit-spread "% kept" uses the net credit.
 - Expandable raw trades per leg (click arrow to see underlying transactions)
 - KPIs recalculated per-leg when filtered
 - Strategy breakdown table filtered by leg

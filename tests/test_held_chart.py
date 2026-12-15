@@ -508,7 +508,7 @@ def test_fetch_held_series_returns_empty_frames_when_queries_raise():
 
 
 def test_fetch_held_series_keeps_closes_when_only_marks_raise():
-    def query(_client, sql, label=None):
+    def query(_client, sql, label=None, job_config=None):
         if label == "option_marks":
             raise RuntimeError("marks table missing")
         return pd.DataFrame([{"date": date(2025, 8, 12), "close_price": 40.0}])
