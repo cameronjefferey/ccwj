@@ -267,11 +267,14 @@ def test_headline_win_rate_matches_the_leg_rows():
         {"is_winner": True, "pnl": 3},
         {"is_winner": None, "pnl": 0},
     ]
-    kpis = {}
+    kpis = {"total_return": 9}
     _sync_headline_with_legs(kpis, rows)
     assert kpis["num_winners"] == 2
     assert kpis["num_losers"] == 1
     assert kpis["win_rate"] == pytest.approx(2 / 3)
+    empty = {}
+    _sync_headline_with_legs(empty, rows)
+    assert empty == {}
 
 
 def test_expirations_are_not_trades():

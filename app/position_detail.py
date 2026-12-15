@@ -533,7 +533,9 @@ def _resolve_win_loss(
 
 def _sync_headline_with_legs(kpis, outcomes):
     """Header win rate is the legs table, one result per real trade."""
-    if kpis is None:
+    # An empty dict means this symbol has no KPI block. Writing win-rate
+    # keys onto it makes the hero render and then crash on total_return.
+    if not kpis or "total_return" not in kpis:
         return kpis
     wins = sum(1 for row in outcomes or [] if row.get("is_winner") is True)
     losses = sum(1 for row in outcomes or [] if row.get("is_winner") is False)
