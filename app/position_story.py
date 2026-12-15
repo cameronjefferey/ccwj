@@ -298,6 +298,7 @@ def _normalize_fills(trades_df):
             "description": str(r.get("description") or ""),
         })
     fills.sort(key=lambda f: f["date"])
+    _stamp_same_day_expiry(fills)
     _opens_before_closes(fills)
     for i, f in enumerate(fills):
         f["uid"] = i
@@ -316,6 +317,31 @@ _OPEN_BEFORE_CLOSE = {
     "option_assigned": 2,
     "option_exercised": 2,
 }
+
+
+def _stamp_same_day_expiry(fills):
+    """A contract opened on its expiry date is a same-day expiry.
+
+    Both the open and the later close carry the flag so a next-day
+    0DTE is not paired with it as a roll.
+    """
+    opened_on = {}
+    for fill in fills:
+        if fill["action"] not in ("option_sell_to_open", "option_buy_to_open"):
+            continue
+        occ = fill.get("occ") or {}
+        if not occ:
+            continue
+        opened_on.setdefault(
+            (fill.get("state_key"), fill.get("trade_symbol")),
+            fill["date"],
+        )
+    for fill in fills:
+        occ = fill.get("occ") or {}
+        opened = opened_on.get((fill.get("state_key"), fill.get("trade_symbol")))
+        fill["same_day_expiry"] = bool(
+            occ and opened is not None and opened == occ.get("expiry")
+        )
 
 
 def _opens_before_closes(fills):
@@ -460,6 +486,10 @@ def _match_roll_pairs(closes, opens, consumed=None):
         if opened["occ"]["option_type"] != close["occ"]["option_type"]:
             return False
         if abs(abs(opened["quantity"]) - abs(close["quantity"])) > 1e-6:
+            return False
+        # Same-day expiry contracts are scalps. Closing one and opening
+        # the next session's 0DTE is not a roll.
+        if close.get("same_day_expiry") or opened.get("same_day_expiry"):
             return False
         return not (
             opened["occ"]["strike"] == close["occ"]["strike"]
@@ -2925,7 +2955,9 @@ def _story_tiles(stats):
             else:
                 tone = "neutral"
             tiles.append({
-                "score": abs(net),
+                # Rank by premium collected, not the smaller net, so a
+                # real income book is not pushed out of the two tiles.
+                "score": stats["premium_collected"],
                 "label": "Income, net",
                 "value": _dollars(net, 0),
                 "tone": tone,

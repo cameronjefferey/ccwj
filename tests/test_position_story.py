@@ -75,6 +75,41 @@ def test_posted_expiry_settlement_is_not_a_roll():
     assert stats["rolls"] == 0
 
 
+def test_income_net_tile_keeps_its_place_when_the_net_is_small():
+    from app.position_story import _new_stats, _story_tiles
+
+    stats = _new_stats()
+    stats["premium_collected"] = 5000
+    stats["income_net"] = 40
+    stats["closed_shorts"] = 2
+    stats["covered_calls"] = 2
+    stats["dividend_total"] = 3000
+    stats["long_opens"] = 1
+    stats["long_risk"] = 4000
+    labels = [tile["label"] for tile in _story_tiles(stats)]
+    assert "Income, net" in labels
+
+
+def test_same_day_expiry_is_not_a_roll():
+    df = _trades([
+        (date(2026, 3, 2), "option_buy_to_open", "Call",
+         "SPXW260302C06000000", 1, 2.0, -200.0),
+        (date(2026, 3, 2), "option_sell_to_close", "Call",
+         "SPXW260302C06000000", 1, 3.0, 300.0),
+        (date(2026, 3, 2), "option_buy_to_open", "Call",
+         "SPXW260302C06010000", 1, 1.0, -100.0),
+        (date(2026, 3, 3), "option_buy_to_open", "Call",
+         "SPXW260303C06000000", 1, 1.5, -150.0),
+    ])
+    items, _, stats = build_position_story(df, None)
+    assert stats["rolls"] == 0
+    assert "Rolled" not in _headlines(items)
+    from pathlib import Path
+    rolls = Path("dbt/models/intermediate/int_option_rolls.sql").read_text()
+    assert "old_open_date is distinct from c.old_expiry" in rolls
+    assert "new_open_date is distinct from o.new_expiry" in rolls
+
+
 def test_roll_up_and_out_detected():
     df = _trades([
         (date(2024, 11, 1), "option_sell_to_open", "Call", "RKLB 241115C00011000", 1, 0.52, 52.0),

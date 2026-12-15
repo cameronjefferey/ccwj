@@ -434,6 +434,65 @@ def test_unspaced_occ_symbols_group_as_one_spread():
     assert len(summary["rows"]) == 2
 
 
+def test_expiry_day_close_matches_the_story_card():
+    """A multi-day option closed on its expiry day is in both totals."""
+    from app.execution_quality import symbol_execution_callout
+
+    opened = date(2025, 9, 5)
+    expiry = date(2025, 9, 12)
+    row = _row(
+        open_date=opened,
+        close_date=expiry,
+        option_expiry=expiry,
+        realized_pnl=100.0,
+        cost_to_close=-40.0,
+        proceeds_from_close=0.0,
+        early_close_vs_expiry_delta=-500.0,
+        intrinsic_at_expiry=1.0,
+        underlying_close_at_expiry=48.0,
+        expired_worthless=False,
+    )
+    charts = build_held_charts(pd.DataFrame([row]), _prices([
+        (opened, 40.0),
+        (expiry, 48.0),
+    ]))
+    assert len(charts) == 1
+    summary = held_page_summary(charts)
+    callout = symbol_execution_callout(pd.DataFrame([row]), min_graded=1)
+    assert callout["amount_label"] == "$500"
+    assert summary["total"]["net_cost"] == 500.0
+
+
+def test_spread_pairing_requires_the_same_open_and_size():
+    base = {
+        "tenant_id": "t",
+        "symbol": "SPXW",
+        "direction": "Sold",
+        "option_type": "call",
+        "strike": 7740,
+        "open_date": "2026-11-20",
+        "expiry_date": "2026-11-25",
+        "close_date_label": "Nov 25",
+        "label": "$7740 call",
+        "contracts": 10,
+        "realized_pnl": 100,
+        "pnl_if_held": 0,
+        "difference": 100,
+        "realized_display": "$100",
+        "if_held_display": "$0",
+        "dom_id": "s",
+        "trade_symbol": "SPXW261125C07740000",
+    }
+    other_day = {**base, "direction": "Bought", "strike": 7745,
+                 "open_date": "2026-11-18", "trade_symbol": "SPXW261125C07745000",
+                 "difference": -40, "dom_id": "l"}
+    other_size = {**base, "direction": "Bought", "strike": 7745,
+                  "contracts": 1, "trade_symbol": "SPXW261125C07745000",
+                  "difference": -40, "dom_id": "q"}
+    assert held_page_summary([base, other_day])["count"] == 2
+    assert held_page_summary([base, other_size])["count"] == 2
+
+
 def test_same_day_round_trip_shows_if_held_on_the_leg_row():
     """A 0DTE close is one calendar date. The legs column still shows
     the If-held dollar, and a re-entry uses that trip's quantity."""
@@ -493,8 +552,6 @@ def test_open_and_ungraded_contracts_are_omitted():
     rows = [
         _row(gradeable_early_close=False),
         _row(early_close_vs_expiry_delta=None),
-        # Held through expiration: close date is the expiry. No dashed tail.
-        _row(close_date=date(2025, 9, 12), gradeable_early_close=True),
         _row(contracts=0),
     ]
     assert build_held_charts(pd.DataFrame(rows), prices) == []

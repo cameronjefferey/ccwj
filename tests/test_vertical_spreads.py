@@ -304,8 +304,8 @@ def test_spxw_legs_table_counts_spreads_and_hides_the_long_loss():
             trade_outcomes=grouped,
             symbol="SPXW",
         )
-    assert "3 closed" in html
-    assert "3/3 winners (100%)" in html
+    assert "3 closed legs" in html
+    assert "3 of 3 trades won (100%)" in html
     assert "3/6" not in html
     assert "6 closed" not in html
     assert "50%" not in html

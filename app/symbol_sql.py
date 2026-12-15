@@ -13,7 +13,7 @@ import re
 from google.cloud import bigquery
 
 # Same shape the position peek endpoint already required.
-SYMBOL_RE = re.compile(r"^[A-Za-z0-9.\-]{1,16}$")
+SYMBOL_RE = re.compile(r"^[A-Za-z0-9.+\-]{1,16}$")
 
 
 def canonical_symbol(raw) -> str | None:

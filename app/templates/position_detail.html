@@ -955,6 +955,10 @@
 {% endblock %}
 
 {% block content %}
+{% macro show_all_href() -%}
+{%- set qs = request.query_string.decode() if request.query_string else '' -%}
+{{ request.path }}?{{ qs }}{% if qs %}&{% endif %}show=all
+{%- endmacro %}
 {% macro trade_action(t) %}
 {% set action = (t.action or '')|string %}
 {% if t.is_dividend_reinvestment %}
@@ -1383,17 +1387,21 @@
     <div class="pd-fold-head">
         <h2 class="pd-h">Position Legs</h2>
         <p class="pd-fold-note">
-            {% if current_positions %}{{ current_positions|length }} open{% endif %}{% if current_positions and trade_outcomes %}, {% endif %}{% if trade_outcomes %}{{ (trade_outcomes|length) + (legs_hidden|default(0)) }} closed{% endif %}
+            {% if current_positions %}{{ current_positions|length }} open{% if trade_outcomes %} · {% endif %}{% endif %}
+            {% if trade_outcomes %}
+            {% set nclosed = (trade_outcomes|length) + (legs_hidden|default(0)) %}
+            {{ nclosed }} closed leg{{ 's' if nclosed != 1 else '' }}
+            {% endif %}
             {% if kpis and kpis.win_rate is not none and (kpis.num_winners + kpis.num_losers) %}
-            &middot; {{ kpis.num_winners }}/{{ kpis.num_winners + kpis.num_losers }} winners ({{ (kpis.win_rate * 100)|round(0)|int }}%)
+            · {{ kpis.num_winners }} of {{ kpis.num_winners + kpis.num_losers }} trade{{ 's' if (kpis.num_winners + kpis.num_losers) != 1 else '' }} won ({{ (kpis.win_rate * 100)|round(0)|int }}%)
             {% elif trade_outcomes %}
             {% set winners = trade_outcomes | selectattr('is_winner', 'equalto', true) | list | length %}
             {% set losers = trade_outcomes | selectattr('is_winner', 'equalto', false) | list | length %}
             {% set decided = winners + losers %}
-            {% if decided %}&middot; {{ winners }}/{{ decided }} winners ({{ (winners / decided * 100) | round(0) | int }}%){% endif %}
+            {% if decided %}· {{ winners }} of {{ decided }} trade{{ 's' if decided != 1 else '' }} won ({{ (winners / decided * 100) | round(0) | int }}%){% endif %}
             {% endif %}
             {% if legs_hidden %}
-            · <a class="pd-show-earlier" href="{{ request.full_path }}{{ '&' if '?' in request.full_path else '?' }}show=all">Show {{ legs_hidden }} earlier</a>
+            · <a class="pd-show-earlier" href="{{ show_all_href() }}">Show {{ legs_hidden }} earlier</a>
             {% endif %}
         </p>
     </div>
@@ -2064,7 +2072,7 @@
 </div>
 {% include "_story_review_css.html" %}
 {% if review_hidden %}
-<p class="text-muted small mt-2"><a href="{{ request.full_path }}{{ '&' if '?' in request.full_path else '?' }}show=all">Show {{ review_hidden }} earlier trade days</a></p>
+<p class="text-muted small mt-2"><a href="{{ show_all_href() }}">Show {{ review_hidden }} earlier trade days</a></p>
 {% endif %}
 {% endif %}
 
@@ -2316,7 +2324,7 @@
             </table>
         </div>
         {% if log_hidden %}
-        <p class="text-muted small mt-2 mb-0"><a href="{{ request.full_path }}{{ '&' if '?' in request.full_path else '?' }}show=all">Show {{ log_hidden }} earlier fills</a></p>
+        <p class="text-muted small mt-2 mb-0"><a href="{{ show_all_href() }}">Show {{ log_hidden }} earlier fills</a></p>
         {% endif %}
     </div>
 </div>

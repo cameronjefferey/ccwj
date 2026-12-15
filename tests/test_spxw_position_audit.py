@@ -20,6 +20,7 @@ import pandas as pd
 def test_symbol_rejects_a_breakout_and_canonicalizes_case():
     assert canonical_symbol("spxw") == "SPXW"
     assert canonical_symbol("BRK.B") == "BRK.B"
+    assert canonical_symbol("BRK+") == "BRK+"
     assert canonical_symbol("ZZZ\\')) OR TRUE --") is None
     assert canonical_symbol("SPX W") is None
     assert canonical_symbol("") is None
@@ -254,6 +255,13 @@ def test_credit_spread_kept_uses_the_net_credit():
     assert grouped[0]["net_credit"] == 380
     assert grouped[0]["return_pct"] == 100.0
     assert grouped[0]["direction"] == "Sold"
+    # Net credit of $10 on $500 gross is 2% of the premium. That is
+    # too small to be the basis, so the percent uses the gross.
+    dust_short = {**short, "pnl": 500, "premium_received": 500}
+    dust_long = {**long, "pnl": -490, "premium_paid": 490}
+    dust = group_vertical_spreads([dust_short, dust_long])
+    assert dust[0]["net_credit"] == 10
+    assert dust[0]["return_pct"] == 2.0
 
 
 def test_same_day_reentry_pairs_in_a_stable_order_and_is_marked_estimated():
@@ -607,6 +615,10 @@ def test_phone_chart_ticks_and_more_target():
     assert "min-width: 44px" in html
     assert "raw.slice(5, 10)" in html
     assert "budget = narrow ? 3 : 8" in html
+    assert "closed leg" in html
+    assert "won (" in html
+    assert "?&show=all" not in html
+    assert "show_all_href" in html
     assert "height: 40px" in html
     assert ".pd-sector-chip" in html
     assert "pd-show-earlier" in html

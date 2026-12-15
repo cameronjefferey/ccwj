@@ -5169,6 +5169,23 @@ def _group_day_rolls(trade_rows, anchor=None):
     """
     if not trade_rows:
         return trade_rows
+    # A contract opened on its expiry date is a scalp. Closing it and
+    # opening the next session's 0DTE is not a roll.
+    same_day_symbols = set()
+    for row in trade_rows:
+        if str(row.get("action") or "") not in (
+            "option_sell_to_open", "option_buy_to_open",
+        ):
+            continue
+        occ = _parse_occ(row.get("trade_symbol"))
+        trade_date = row.get("trade_date") or anchor
+        if hasattr(trade_date, "date") and not isinstance(trade_date, date):
+            try:
+                trade_date = trade_date.date()
+            except Exception:
+                trade_date = None
+        if occ and isinstance(trade_date, date) and occ["expiry"] == trade_date:
+            same_day_symbols.add(str(row.get("trade_symbol") or ""))
     # Pair regardless of fill order (STO then BTC is still a roll).
     close_open = {
         "option_buy_to_close": ("option_sell_to_open", True),
@@ -5204,6 +5221,11 @@ def _group_day_rolls(trade_rows, anchor=None):
         occ = _parse_occ(row.get("trade_symbol"))
         other_occ = _parse_occ(cand.get("trade_symbol"))
         if not occ or not other_occ or other_occ["option_type"] != occ["option_type"]:
+            return None
+        if (
+            str(row.get("trade_symbol") or "") in same_day_symbols
+            or str(cand.get("trade_symbol") or "") in same_day_symbols
+        ):
             return None
         if not _same_abs_qty(row.get("quantity"), cand.get("quantity")):
             return None

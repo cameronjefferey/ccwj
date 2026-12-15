@@ -335,6 +335,7 @@ def _collapse_held_spreads(charts):
         key = (
             str(chart.get("tenant_id") or ""),
             _held_root(chart),
+            str(chart.get("open_date") or "")[:10],
             str(chart.get("expiry_date") or "")[:10],
             str(chart.get("option_type") or "")[:1].upper(),
         )
@@ -344,11 +345,21 @@ def _collapse_held_spreads(charts):
         shorts = [c for c in group if c.get("direction") == "Sold"]
         longs = [c for c in group if c.get("direction") == "Bought"]
         used = set()
+        def _qty(chart):
+            try:
+                return abs(float(chart.get("contracts") or 0))
+            except (TypeError, ValueError):
+                return 0.0
+
         for short in shorts:
-            if not longs:
-                break
+            same_size = [
+                leg for leg in longs
+                if abs(_qty(leg) - _qty(short)) < 1e-6 and id(leg) not in used
+            ]
+            if not same_size:
+                continue
             long = min(
-                longs,
+                same_size,
                 key=lambda leg: (
                     abs(float(short.get("strike") or 0) - float(leg.get("strike") or 0)),
                     _held_wing_penalty(short, leg),
@@ -640,13 +651,9 @@ def _chart_for_row(row, prices, marks, *, keep, label_for):
     exp_d = _as_date(row.get("option_expiry"))
     if open_d is None or close_d is None or exp_d is None:
         return None
-    # A longer contract closed on its expiry date was held through
-    # the session: no dashed tail. A same-day expiry (open that
-    # morning) still has a counterfactual, graded on its own quantity.
-    if open_d == exp_d:
-        if not (open_d <= close_d <= exp_d):
-            return None
-    elif not (open_d <= close_d < exp_d):
+    # A close on the expiry day is graded, including a multi-day
+    # option closed that session. The story card already counts it.
+    if not (open_d <= close_d <= exp_d):
         return None
     if keep is not None and not keep(open_d):
         return None
@@ -690,7 +697,7 @@ def _chart_for_row(row, prices, marks, *, keep, label_for):
     # A same-day trade can be one point when the settlement price is
     # missing. The If-held dollar is already known from the warehouse
     # delta, so the legs column still shows it.
-    if len(points) < 2 and not (open_d == close_d == exp_d):
+    if len(points) < 2 and close_d != exp_d:
         return None
 
     label, expiry_label = _contract_label(option_type, strike, exp_d)
