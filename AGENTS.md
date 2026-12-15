@@ -588,8 +588,11 @@ What's working:
   closed. The headline win rate is the Positions list count from
   `positions_summary`: a vertical is one result when each short pairs
   with a mutually nearest long, and an uneven or ambiguous day is one
-  result. On a same-day expiry, only that matched long is a Call Spread
-  or Put Spread; the other longs that day stay Long Call or Long Put.
+  result. On a same-day expiry, distance then the credit wing
+  (long above a short call, below a short put) picks the match. A short
+  that has any same-day long of that type stays a spread; only surplus
+  longs stay Long Call or Long Put. The If-held table shows that pair
+  as one row.
   Same-day 0DTE call buys and put buys stay Long Call and Long Put,
   including on Overview and the weekly email. A same-day close still
   shows an If-held dollar (the fill versus the settlement close) when

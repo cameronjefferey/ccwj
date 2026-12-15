@@ -323,6 +323,51 @@ def test_mark_stored_as_contract_dollars_is_normalized_per_share():
     assert option_mark_per_share(0, 0, -1) == 0
 
 
+def test_if_held_table_groups_a_spread_into_one_row():
+    short = {
+        "tenant_id": "t",
+        "trade_symbol": "SPXW  261125C07740000",
+        "direction": "Sold",
+        "option_type": "call",
+        "strike": 7740,
+        "expiry_date": "2026-11-25",
+        "close_date_label": "Nov 25",
+        "label": "$7740 call",
+        "contracts": 10,
+        "realized_pnl": 4000,
+        "pnl_if_held": -215794,
+        "difference": 219794,
+        "realized_display": "$4,000",
+        "if_held_display": "-$215,794",
+        "dom_id": "held-short",
+    }
+    long = {
+        "tenant_id": "t",
+        "trade_symbol": "SPXW  261125C07745000",
+        "direction": "Bought",
+        "option_type": "call",
+        "strike": 7745,
+        "expiry_date": "2026-11-25",
+        "close_date_label": "Nov 25",
+        "label": "$7745 call",
+        "contracts": 10,
+        "realized_pnl": -3800,
+        "pnl_if_held": 212180,
+        "difference": -215980,
+        "realized_display": "-$3,800",
+        "if_held_display": "$212,180",
+        "dom_id": "held-long",
+    }
+    summary = held_page_summary([short, long])
+    assert summary["count"] == 1
+    assert len(summary["rows"]) == 1
+    row = summary["rows"][0]
+    assert "call spread" in row["contract"]
+    assert row["contracts"] == 10
+    assert row["pill"] == "$3,814 less if held"
+    assert summary["total"]["contracts"] == 10
+
+
 def test_same_day_round_trip_shows_if_held_on_the_leg_row():
     """A 0DTE close is one calendar date. The legs column still shows
     the If-held dollar, and a re-entry uses that trip's quantity."""

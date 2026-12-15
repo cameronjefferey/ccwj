@@ -247,6 +247,14 @@ same_day_vertical_pairs as (
         s.trade_symbol as short_symbol,
         l.trade_symbol as long_symbol,
         abs(s.option_strike - l.option_strike) as dist,
+        -- Credit spread: the long sits above a short call, or below a
+        -- short put. That breaks a distance tie between two neighbors
+        -- (7740/7745 and 7750/7755) instead of the trade-symbol order.
+        case
+            when upper(left(s.option_type, 1)) = 'P'
+                then if(l.option_strike < s.option_strike, 0, 1)
+            else if(l.option_strike > s.option_strike, 0, 1)
+        end as wing_penalty,
         case
             when abs(
                 greatest(coalesce(s.contracts_sold_to_open, 0), coalesce(s.contracts_bought_to_open, 0))
@@ -274,23 +282,22 @@ same_day_ranked as (
         *,
         row_number() over (
             partition by tenant_id, account, user_id, short_symbol
-            order by qty_gap, dist, long_symbol
+            order by dist, wing_penalty, qty_gap, long_symbol
         ) as rn_short,
         row_number() over (
             partition by tenant_id, account, user_id, long_symbol
-            order by qty_gap, dist, short_symbol
+            order by dist, wing_penalty, qty_gap, short_symbol
         ) as rn_long
     from same_day_vertical_pairs
 ),
 
--- 0DTE, date-only fills. Each short takes the mutually nearest long of
--- the same type and expiry, preferring the same contract count. A day
--- with one short and five longs keeps one spread; the other longs are
--- not in this set, so they stay Long Call / Long Put.
+-- 0DTE, date-only fills. Distance, then the credit-spread wing, then
+-- the same contract count. A short that has any same-day long of this
+-- type stays a spread leg (one 30-lot long can cover two shorts).
+-- Only a long that is not a short's match drops to Long Call / Long Put.
 same_day_spread_legs as (
     select tenant_id, account, user_id, short_symbol as trade_symbol
-    from same_day_ranked
-    where rn_short = 1 and rn_long = 1
+    from same_day_vertical_pairs
     union distinct
     select tenant_id, account, user_id, long_symbol as trade_symbol
     from same_day_ranked

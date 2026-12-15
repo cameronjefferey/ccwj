@@ -64,7 +64,16 @@ vertical_pairs as (
         s.open_date, s.option_expiry,
         s.trade_symbol as short_symbol,
         l.trade_symbol as long_symbol,
-        abs(s.option_strike - l.option_strike) as dist
+        abs(s.option_strike - l.option_strike) as dist,
+        -- Same tie-break as same_day_ranked in int_strategy_classification:
+        -- nearest strike, then the credit wing (long above a short call,
+        -- below a short put). A symbol-name tie was labeling the upper
+        -- short Naked Call.
+        case
+            when upper(left(coalesce(s.option_type, ''), 1)) = 'P'
+                then if(l.option_strike < s.option_strike, 0, 1)
+            else if(l.option_strike > s.option_strike, 0, 1)
+        end as wing_penalty
     from vertical_legs s
     join vertical_legs l
         on s.account = l.account
@@ -84,12 +93,12 @@ vertical_ranked as (
         row_number() over (
             partition by tenant_id, account, user_id, symbol, strategy,
                 open_date, option_expiry, short_symbol
-            order by dist, long_symbol
+            order by dist, wing_penalty, long_symbol
         ) as rn_short,
         row_number() over (
             partition by tenant_id, account, user_id, symbol, strategy,
                 open_date, option_expiry, long_symbol
-            order by dist, short_symbol
+            order by dist, wing_penalty, short_symbol
         ) as rn_long
     from vertical_pairs
 ),

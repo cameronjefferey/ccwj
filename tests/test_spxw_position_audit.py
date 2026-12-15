@@ -394,6 +394,8 @@ def test_models_keep_the_0dte_guards():
     assert "side_rn" not in summary
     assert "a.open_date = a.option_expiry" in classify
     assert "rn_short = 1 and rn_long = 1" in classify
+    assert "order by dist, wing_penalty, qty_gap, long_symbol" in classify
+    assert "order by dist, wing_penalty, long_symbol" in summary
 
 
 def test_same_day_extra_longs_are_not_the_spread():
@@ -424,38 +426,103 @@ def test_same_day_extra_longs_are_not_the_spread():
     assert later["trade_symbol"] not in _same_day_spread_symbols(rows + [later])
 
 
+def _wing_penalty(short, long):
+    """0 when the long is the credit wing of this short."""
+    if str(short.get("option_type") or "C").upper().startswith("P"):
+        return 0 if long["strike"] < short["strike"] else 1
+    return 0 if long["strike"] > short["strike"] else 1
+
+
+def _best_long(short, longs):
+    return min(
+        longs,
+        key=lambda long: (
+            abs(short["strike"] - long["strike"]),
+            _wing_penalty(short, long),
+            0 if abs(short["qty"] - long["qty"]) < 0.01 else 1,
+            long["trade_symbol"],
+        ),
+    )
+
+
+def _best_short(long, shorts):
+    return min(
+        shorts,
+        key=lambda short: (
+            abs(short["strike"] - long["strike"]),
+            _wing_penalty(short, long),
+            0 if abs(short["qty"] - long["qty"]) < 0.01 else 1,
+            short["trade_symbol"],
+        ),
+    )
+
+
 def _same_day_spread_symbols(rows):
-    """Mirror of same_day_spread_legs: mutual nearest, same quantity first."""
+    """Mirror of same_day_spread_legs.
+
+    Distance, then the credit wing, then quantity. Every short that has
+    a same-day long stays. Only the matched long stays; surplus longs do not.
+    """
     shorts = [r for r in rows if r["direction"] == "Sold" and r["open"] == r["expiry"]]
     longs = [r for r in rows if r["direction"] == "Bought" and r["open"] == r["expiry"]]
-    pairs = []
-    for short in shorts:
-        for long in longs:
-            if short["option_type"] != long["option_type"]:
-                continue
-            pairs.append((short, long))
-
-    def rank(left, rights, other_key):
-        return min(
-            rights,
-            key=lambda r: (
-                0 if abs(left["qty"] - r["qty"]) < 0.01 else 1,
-                abs(left["strike"] - r["strike"]),
-                r["trade_symbol"],
-            ),
-        ) if rights else None
-
     matched = set()
     for short in shorts:
-        candidates = [long for s, long in pairs if s is short]
-        if not candidates:
+        same = [long for long in longs if long["option_type"] == short["option_type"]]
+        if not same:
             continue
-        long = rank(short, candidates, "trade_symbol")
-        back = [s for s, lg in pairs if lg is long]
-        if rank(long, back, "trade_symbol") is short:
-            matched.add(short["trade_symbol"])
+        matched.add(short["trade_symbol"])
+        long = _best_long(short, same)
+        same_shorts = [s for s in shorts if s["option_type"] == long["option_type"]]
+        if _best_short(long, same_shorts) is short:
             matched.add(long["trade_symbol"])
     return matched
+
+
+def test_adjacent_same_day_spreads_keep_both_shorts():
+    """Tied distances must not leave the upper short as a Naked Call.
+
+    Symbol order would pair 7750 with A7745. The credit wing pairs it
+    with Z7755. Both shorts stay spreads.
+    """
+    day = "2026-11-25"
+    rows = [
+        {"trade_symbol": "S7740", "direction": "Sold", "strike": 7740, "qty": 10,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "A7745", "direction": "Bought", "strike": 7745, "qty": 10,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "S7750", "direction": "Sold", "strike": 7750, "qty": 10,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "Z7755", "direction": "Bought", "strike": 7755, "qty": 10,
+         "open": day, "expiry": day, "option_type": "C"},
+    ]
+    assert _same_day_spread_symbols(rows) == {"S7740", "A7745", "S7750", "Z7755"}
+
+
+def test_one_long_covers_two_shorts_and_a_middle_strike_is_not_a_wing():
+    day = "2026-11-25"
+    covered = [
+        {"trade_symbol": "S15A", "direction": "Sold", "strike": 7740, "qty": 15,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "S15B", "direction": "Sold", "strike": 7750, "qty": 15,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "L30", "direction": "Bought", "strike": 7760, "qty": 30,
+         "open": day, "expiry": day, "option_type": "C"},
+    ]
+    assert _same_day_spread_symbols(covered) == {"S15A", "S15B", "L30"}
+    between = [
+        {"trade_symbol": "S7740", "direction": "Sold", "strike": 7740, "qty": 10,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "W7745", "direction": "Bought", "strike": 7745, "qty": 10,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "MID", "direction": "Bought", "strike": 7750, "qty": 10,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "S7760", "direction": "Sold", "strike": 7760, "qty": 10,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "W7765", "direction": "Bought", "strike": 7765, "qty": 10,
+         "open": day, "expiry": day, "option_type": "C"},
+    ]
+    assert _same_day_spread_symbols(between) == {"S7740", "W7745", "S7760", "W7765"}
+    assert "MID" not in _same_day_spread_symbols(between)
 
 
 def test_sum_stats_mixes_symbols_with_and_without_income_net():

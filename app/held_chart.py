@@ -244,7 +244,7 @@ def held_page_summary(charts):
     """
     if not charts:
         return None
-    rows = [_held_table_row(c) for c in charts]
+    rows = [_held_table_row(c) for c in _collapse_held_spreads(charts)]
     total = _held_table_total(rows)
     count = len(rows)
     return {
@@ -296,6 +296,97 @@ def _held_table_total(rows):
         "pill": outcome_pill(difference),
         "held_better": difference < -0.5,
     }
+
+
+def _held_root(chart):
+    symbol = str(chart.get("trade_symbol") or "")
+    return symbol.split()[0].upper() if symbol else ""
+
+
+def _held_wing_penalty(short, long):
+    """0 when the long is the credit wing: above a short call, below a short put."""
+    try:
+        short_k = float(short.get("strike"))
+        long_k = float(long.get("strike"))
+    except (TypeError, ValueError):
+        return 1
+    if str(short.get("option_type") or "").upper().startswith("P"):
+        return 0 if long_k < short_k else 1
+    return 0 if long_k > short_k else 1
+
+
+def _collapse_held_spreads(charts):
+    """One If-held table row per vertical. The legs stay separate charts."""
+    buckets = {}
+    for chart in charts or []:
+        key = (
+            str(chart.get("tenant_id") or ""),
+            _held_root(chart),
+            str(chart.get("expiry_date") or "")[:10],
+            str(chart.get("option_type") or "")[:1].upper(),
+        )
+        buckets.setdefault(key, []).append(chart)
+    collapsed = []
+    for group in buckets.values():
+        shorts = [c for c in group if c.get("direction") == "Sold"]
+        longs = [c for c in group if c.get("direction") == "Bought"]
+        used = set()
+        for short in shorts:
+            if not longs:
+                break
+            long = min(
+                longs,
+                key=lambda leg: (
+                    abs(float(short.get("strike") or 0) - float(leg.get("strike") or 0)),
+                    _held_wing_penalty(short, leg),
+                    leg.get("trade_symbol") or "",
+                ),
+            )
+            back = min(
+                shorts,
+                key=lambda leg: (
+                    abs(float(leg.get("strike") or 0) - float(long.get("strike") or 0)),
+                    _held_wing_penalty(leg, long),
+                    leg.get("trade_symbol") or "",
+                ),
+            )
+            if back is short and id(long) not in used and id(short) not in used:
+                collapsed.append(_merge_held_spread(short, long))
+                used.add(id(short))
+                used.add(id(long))
+        for chart in group:
+            if id(chart) not in used:
+                collapsed.append(chart)
+    collapsed.sort(
+        key=lambda chart: abs(float(chart.get("difference") or 0)),
+        reverse=True,
+    )
+    return collapsed
+
+
+def _merge_held_spread(short, long):
+    realized = float(short.get("realized_pnl") or 0) + float(long.get("realized_pnl") or 0)
+    if_held = float(short.get("pnl_if_held") or 0) + float(long.get("pnl_if_held") or 0)
+    delta = float(short.get("difference") or 0) + float(long.get("difference") or 0)
+    strikes = sorted([
+        float(short.get("strike") or 0),
+        float(long.get("strike") or 0),
+    ])
+
+    def _strike(value):
+        return f"${int(value)}" if value == int(value) else f"${value:g}"
+
+    kind = "put" if str(short.get("option_type") or "").upper().startswith("P") else "call"
+    merged = dict(short)
+    merged["label"] = f"{_strike(strikes[0])} / {_strike(strikes[1])} {kind} spread"
+    merged["contracts"] = short.get("contracts")
+    merged["realized_pnl"] = round(realized, 2)
+    merged["pnl_if_held"] = round(if_held, 2)
+    merged["difference"] = round(delta, 2)
+    merged["realized_display"] = _signed_money(merged["realized_pnl"])
+    merged["if_held_display"] = _signed_money(merged["pnl_if_held"])
+    merged["dom_id"] = short.get("dom_id") or long.get("dom_id")
+    return merged
 
 
 def _held_table_row(chart):
