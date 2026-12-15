@@ -103,7 +103,10 @@ with closed_contracts as (
         realized_pnl,
         -- Opened quantity scales the intrinsic counterfactual. Zero for
         -- snapshot-only contracts (no fills in history) — those are
-        -- excluded from grading below.
+        -- excluded from grading below. A same-day re-entry sums every
+        -- buy here; the position page grades each round trip on its
+        -- own quantity (held_chart._held_for_round_trip) so one strike
+        -- bought nine times is not shown as one 9-lot.
         coalesce(contracts_sold_to_open, 0)
             + coalesce(contracts_bought_to_open, 0) as contracts
     from {{ ref('int_option_contracts') }}
@@ -120,7 +123,9 @@ expiry_close_lookup as (
     select
         symbol,
         date as expiry_date,
-        any_value(close_price) as close_price
+        any_value(close_price) as close_price,
+        -- NULL when the loader has not stamped the column yet.
+        logical_or(close_is_final) as close_is_final
     from {{ ref('stg_daily_prices') }}
     where date is not null
       and close_price is not null
@@ -168,6 +173,7 @@ graded as (
     select
         c.*,
         e.close_price as underlying_close_at_expiry,
+        e.close_is_final,
 
         -- Per-share intrinsic value at expiry. option_type is 'C'/'P'
         -- in this layer (see otm_at_expiry in int_option_contracts);
@@ -222,10 +228,11 @@ select
 
     -- Gradeable close: an explicit BTC/STC with a known expiry outcome
     -- and real opened quantity. A close before expiry is graded as soon
-    -- as the expiry price exists. A same-day close (including 0DTE) waits
-    -- until that session's settlement close is final: a prior New York
-    -- date, or today at/after 4:15pm ET once the close is in the price
-    -- table. An intraday print must not grade the trade.
+    -- as the expiry price exists. A same-day close (including 0DTE) is
+    -- graded only when that price row is the session's final close
+    -- (close_is_final), not because the warehouse happened to build
+    -- after 4:15pm. A missing flag (loader not yet stamping it) still
+    -- grades a prior New York date and leaves today ungraded.
     (g.close_type = 'Closed'
      and g.intrinsic_at_expiry is not null
      and g.contracts > 0
@@ -234,10 +241,10 @@ select
         or (
             g.close_date = g.option_expiry
             and (
-                g.option_expiry < current_date('America/New_York')
+                g.close_is_final is true
                 or (
-                    g.option_expiry = current_date('America/New_York')
-                    and current_time('America/New_York') >= time '16:15:00'
+                    g.close_is_final is null
+                    and g.option_expiry < current_date('America/New_York')
                 )
             )
         )
@@ -256,10 +263,10 @@ select
             or (
                 g.close_date = g.option_expiry
                 and (
-                    g.option_expiry < current_date('America/New_York')
+                    g.close_is_final is true
                     or (
-                        g.option_expiry = current_date('America/New_York')
-                        and current_time('America/New_York') >= time '16:15:00'
+                        g.close_is_final is null
+                        and g.option_expiry < current_date('America/New_York')
                     )
                 )
             )

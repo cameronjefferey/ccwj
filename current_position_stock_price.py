@@ -4,7 +4,8 @@ import re
 import sys
 import pandas as pd
 import yfinance as yf
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 from google.cloud import bigquery
 
 
@@ -25,6 +26,34 @@ from google.cloud import bigquery
 # failure notification. A handful of genuinely delisted symbols failing is
 # normal and stays below the threshold.
 MIN_COVERAGE = 0.80
+
+# Cash-settled index options finish at 4:15pm ET. A bar fetched before
+# that on its own date is an intraday print, not the settlement close.
+_SETTLEMENT_ET = time(16, 15)
+_NY = ZoneInfo("America/New_York")
+
+
+def close_is_final(bar_date, fetched_at):
+    """True when this daily bar is the session's final close.
+
+    A bar dated before the fetch's New York date is final. A bar for
+    the fetch's own date is final only at or after 4:15pm ET. The
+    warehouse must not grade a same-day expiry off an intraday print
+    just because the build ran after the bell.
+    """
+    if fetched_at.tzinfo is None:
+        fetched_at = fetched_at.replace(tzinfo=_NY)
+    else:
+        fetched_at = fetched_at.astimezone(_NY)
+    if isinstance(bar_date, datetime):
+        bar_date = bar_date.date()
+    elif hasattr(bar_date, "date") and not isinstance(bar_date, date):
+        bar_date = bar_date.date()
+    if bar_date < fetched_at.date():
+        return True
+    if bar_date == fetched_at.date() and fetched_at.time() >= _SETTLEMENT_ET:
+        return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -465,7 +494,14 @@ def _main():
         # user_id round-trips through pandas as object/Int64; coerce to nullable Int64
         # so BigQuery loads it cleanly as INT64 NULLABLE alongside legacy NULL rows.
         final_df["user_id"] = pd.to_numeric(final_df["user_id"], errors="coerce").astype("Int64")
-        final_df = final_df[["account", "user_id", "symbol", "date", "close_price", "dividend"]]
+        fetched_at = datetime.now(_NY)
+        final_df["close_is_final"] = [
+            close_is_final(bar_date, fetched_at) for bar_date in final_df["date"]
+        ]
+        final_df = final_df[[
+            "account", "user_id", "symbol", "date", "close_price", "dividend",
+            "close_is_final",
+        ]]
 
         table_id = "ccwj-dbt.analytics.daily_position_performance"
         final_df = final_df.drop_duplicates()

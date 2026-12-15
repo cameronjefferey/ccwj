@@ -531,21 +531,6 @@ def _resolve_win_loss(
     return int(summary_winners or 0), int(summary_losers or 0)
 
 
-def _sync_headline_with_legs(kpis, outcomes):
-    """Header win rate is the legs table, one result per real trade."""
-    # An empty dict means this symbol has no KPI block. Writing win-rate
-    # keys onto it makes the hero render and then crash on total_return.
-    if not kpis or "total_return" not in kpis:
-        return kpis
-    wins = sum(1 for row in outcomes or [] if row.get("is_winner") is True)
-    losses = sum(1 for row in outcomes or [] if row.get("is_winner") is False)
-    decided = wins + losses
-    kpis["num_winners"] = wins
-    kpis["num_losers"] = losses
-    kpis["win_rate"] = (wins / decided) if decided else None
-    return kpis
-
-
 def _align_structure_names(strategy_rows, matrices):
     """One structure name on this page when every vertical in the family agrees."""
     rename = {}
@@ -2415,6 +2400,7 @@ from app.execution_quality import (  # noqa: E402
 )
 from app.held_chart import (  # noqa: E402
     build_held_charts,
+    expand_held_round_trips,
     fetch_held_series,
     held_page_summary,
     peek_held_summary,
@@ -4172,6 +4158,7 @@ def position_detail(symbol):
             label_for=_account_display_for,
         )
         stamp_held_column(held_charts, trade_outcomes)
+        held_charts = expand_held_round_trips(held_charts, trade_outcomes)
     except Exception as exc:
         app.logger.warning("held-to-expiry chart build failed for %s: %s", symbol, exc)
         held_charts = []
@@ -4180,10 +4167,8 @@ def position_detail(symbol):
     # protective leg stays inside the expand, not as its own red loss.
     trade_outcomes = group_vertical_spreads(trade_outcomes)
     annotate_strategy_structures(strategy_rows, trade_outcomes)
-    # Headline win rate is the legs table: one result per real trade
-    # (a spread is one, a single is one). The mart's coarser same-day
-    # bucket is not what this header shows.
-    _sync_headline_with_legs(kpis, trade_outcomes)
+    # Win rate stays the positions_summary counts. The Positions list
+    # reads the same columns, so the header and the list cannot diverge.
 
     # ── Story mode: narrative timeline + chart event markers ─────────
     # Built from the ALREADY tenant- and leg-filtered trades_df; dividends

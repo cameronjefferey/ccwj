@@ -368,16 +368,16 @@ def _apply_closed_contract_tiles(stats, fills):
         key = (fill.get("state_key"), fill.get("trade_symbol"))
         books.setdefault(key, []).append(fill)
     income_net = 0.0
-    closed_income = False
+    closed_shorts = 0
     for rows in books.values():
         opened_short = any(row.get("action") == "option_sell_to_open" for row in rows)
         closed = any(row.get("action") in _CLOSE_ACTIONS for row in rows)
         if not (opened_short and closed):
             continue
         income_net += sum(float(row.get("amount") or 0) for row in rows)
-        closed_income = True
-    if closed_income:
-        stats["income_net"] = income_net
+        closed_shorts += 1
+    stats["income_net"] = income_net
+    stats["closed_shorts"] = closed_shorts
 
 
 def _raw_event(fill):
@@ -423,6 +423,11 @@ def _new_stats():
         "dividend_total": 0.0, "drip_shares": 0.0,
         "quiet_gain": 0.0, "quiet_loss": 0.0, "away_breaks": 0,
         "splits": 0, "chapters": 0, "span_days": 0,
+        # Always present so a book of mixed symbols can be summed.
+        # 0 means no closed short yet; the tile still shows premium
+        # collected until a close makes this a different dollar.
+        "income_net": 0.0,
+        "closed_shorts": 0,
     }
 
 
@@ -2908,7 +2913,8 @@ def _story_tiles(stats):
         # Expired shorts keep the whole credit, so net and collected
         # are the same dollar and the tile stays "Income strategy".
         show_net = (
-            net is not None
+            int(stats.get("closed_shorts") or 0) > 0
+            and net is not None
             and abs(float(net) - float(stats["premium_collected"])) > 1
         )
         if show_net:

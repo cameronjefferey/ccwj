@@ -10,7 +10,7 @@ import pytest
 from werkzeug.exceptions import NotFound
 
 from app.outcome_units import group_vertical_spreads, split_option_lots
-from app.position_detail import _count_placed_fills, _sync_headline_with_legs
+from app.position_detail import _count_placed_fills, _resolve_win_loss
 from app.position_story import build_position_story
 from app.symbol_sql import canonical_symbol
 
@@ -79,32 +79,62 @@ def _old_units(rows):
     return groups
 
 
-def _new_units(rows):
-    """Pair by strike order inside one open date and expiry. Singles stay singles."""
-    buckets = {}
-    for row in rows:
-        if row["strategy"] in ("Straddle", "Strangle"):
-            role = row.get("option_type") or ""
-        elif row["strategy"] == "Iron Condor":
-            role = (row.get("option_type") or "") + (row.get("direction") or "")
-        else:
-            role = row.get("direction") or ""
-        part = (
-            row["strategy"], row["open"], row["expiry"], role,
+_VERTICALS = {
+    "Call Spread", "Put Spread",
+    "Diagonal Call Spread", "Diagonal Put Spread",
+}
+
+
+def _mutual_vertical_keys(members):
+    """Shorts pair with a mutually nearest long, or the day is one result."""
+    shorts = [r for r in members if r.get("direction") == "Sold"]
+    longs = [r for r in members if r.get("direction") == "Bought"]
+    day = f"{members[0]['open']}|{members[0]['expiry']}|day"
+    if not shorts or not longs or len(shorts) != len(longs):
+        return {id(r): day for r in members}
+
+    def nearest(left, rights):
+        return min(
+            rights,
+            key=lambda r: (abs((left.get("strike") or 0) - (r.get("strike") or 0)), r["trade_symbol"]),
         )
-        buckets.setdefault(part, []).append(row)
-    keyed = []
-    for part, members in buckets.items():
-        members = sorted(members, key=lambda r: (r.get("strike") or 0, r["trade_symbol"]))
-        for index, row in enumerate(members, start=1):
-            if row["strategy"] in _STRUCTURES:
-                key = (row["strategy"], f"{row['open']}|{row['expiry']}|{index}")
-            else:
-                key = (row["strategy"], row["trade_symbol"])
-            keyed.append((key, row["pnl"]))
+
+    pairs = []
+    for short in shorts:
+        long = nearest(short, longs)
+        if nearest(long, shorts) is short:
+            pairs.append((short, long))
+    if len(pairs) != len(shorts):
+        return {id(r): day for r in members}
+    keys = {}
+    for short, long in pairs:
+        keys[id(short)] = short["trade_symbol"]
+        keys[id(long)] = short["trade_symbol"]
+    return keys
+
+
+def _new_units(rows):
+    """Nearest-strike verticals when the match is mutual. Uneven days are one result."""
+    by_day = {}
+    singles = []
+    for row in rows:
+        if row["strategy"] in _VERTICALS:
+            part = (row["strategy"], row["open"], row["expiry"])
+            by_day.setdefault(part, []).append(row)
+        else:
+            singles.append(row)
     groups = {}
-    for key, pnl in keyed:
-        groups[key] = groups.get(key, 0.0) + pnl
+    for (strategy, _open, _expiry), members in by_day.items():
+        keys = _mutual_vertical_keys(members)
+        for row in members:
+            key = (strategy, keys[id(row)])
+            groups[key] = groups.get(key, 0.0) + row["pnl"]
+    for row in singles:
+        if row["strategy"] in ("Straddle", "Strangle", "Iron Condor"):
+            key = (row["strategy"], f"{row['open']}|{row['expiry']}|day")
+        else:
+            key = (row["strategy"], row["trade_symbol"])
+        groups[key] = groups.get(key, 0.0) + row["pnl"]
     return groups
 
 
@@ -160,14 +190,15 @@ def test_before_and_after_keeps_pnl_and_names_the_win_rate_changes():
     ]
     assert _wins(_old_units(one_spread)) == _wins(_new_units(one_spread)) == (1, 0, 140)
 
-    # Two call spreads the same day were one win. They are two trades.
+    # Two call spreads the same day, each short nearest its own long.
+    # They were one win. They are two trades. Total stays +30.
     two_spreads = one_spread + [
         {"strategy": "Call Spread", "open": "2026-04-01", "expiry": "2026-04-17",
          "trade_symbol": "AAPL-S2", "pnl": -90, "direction": "Sold",
-         "option_type": "C", "strike": 210},
+         "option_type": "C", "strike": 220},
         {"strategy": "Call Spread", "open": "2026-04-01", "expiry": "2026-04-17",
          "trade_symbol": "AAPL-L2", "pnl": -20, "direction": "Bought",
-         "option_type": "C", "strike": 215},
+         "option_type": "C", "strike": 225},
     ]
     assert _wins(_old_units(two_spreads)) == (1, 0, 30)
     assert _wins(_new_units(two_spreads)) == (1, 1, 30)
@@ -260,21 +291,48 @@ def test_same_day_reentry_pairs_in_a_stable_order_and_is_marked_estimated():
     assert round(sum(row["pnl"] for row in first), 2) == 150
 
 
-def test_headline_win_rate_matches_the_leg_rows():
+def test_uneven_spread_day_stays_one_result():
+    # One short and two longs. Ranking 7045 with 7010 invented a huge
+    # loss and an offsetting win. The day is the sum, about -5,000.
     rows = [
-        {"is_winner": True, "pnl": 10},
-        {"is_winner": False, "pnl": -4},
-        {"is_winner": True, "pnl": 3},
-        {"is_winner": None, "pnl": 0},
+        {"strategy": "Call Spread", "open": "2026-06-01", "expiry": "2026-06-01",
+         "trade_symbol": "SPXW-S", "pnl": -94900, "direction": "Sold",
+         "option_type": "C", "strike": 7045},
+        {"strategy": "Call Spread", "open": "2026-06-01", "expiry": "2026-06-01",
+         "trade_symbol": "SPXW-L-FAR", "pnl": 80000, "direction": "Bought",
+         "option_type": "C", "strike": 7010},
+        {"strategy": "Call Spread", "open": "2026-06-01", "expiry": "2026-06-01",
+         "trade_symbol": "SPXW-L-NEAR", "pnl": 9900, "direction": "Bought",
+         "option_type": "C", "strike": 7050},
     ]
-    kpis = {"total_return": 9}
-    _sync_headline_with_legs(kpis, rows)
-    assert kpis["num_winners"] == 2
-    assert kpis["num_losers"] == 1
-    assert kpis["win_rate"] == pytest.approx(2 / 3)
-    empty = {}
-    _sync_headline_with_legs(empty, rows)
-    assert empty == {}
+    assert _wins(_new_units(rows)) == (0, 1, -5000)
+    # Equal counts, but both shorts are nearest the same long.
+    tied = [
+        {"strategy": "Call Spread", "open": "2026-06-02", "expiry": "2026-06-02",
+         "trade_symbol": "S1", "pnl": -4000, "direction": "Sold", "strike": 100},
+        {"strategy": "Call Spread", "open": "2026-06-02", "expiry": "2026-06-02",
+         "trade_symbol": "S2", "pnl": -1000, "direction": "Sold", "strike": 105},
+        {"strategy": "Call Spread", "open": "2026-06-02", "expiry": "2026-06-02",
+         "trade_symbol": "L-NEAR", "pnl": 3000, "direction": "Bought", "strike": 106},
+        {"strategy": "Call Spread", "open": "2026-06-02", "expiry": "2026-06-02",
+         "trade_symbol": "L-FAR", "pnl": 500, "direction": "Bought", "strike": 200},
+    ]
+    assert _wins(_new_units(tied)) == (0, 1, -1500)
+
+
+def test_headline_win_rate_is_the_positions_list():
+    import app.position_detail as page
+
+    assert not hasattr(page, "_sync_headline_with_legs")
+    winners, losers = _resolve_win_loss(
+        79, 21,
+        leg_filtered=False,
+        summary_empty=False,
+        closed_legs_df=None,
+        closed_equity_df=None,
+    )
+    assert (winners, losers) == (79, 21)
+    assert winners / (winners + losers) == pytest.approx(0.79)
 
 
 def test_expirations_are_not_trades():
@@ -328,7 +386,93 @@ def test_models_keep_the_0dte_guards():
     summary = (root / "dbt/models/marts/positions_summary.sql").read_text()
     assert "a.open_date = a.option_expiry" in classify
     assert "direction = 'Bought'" in classify
-    assert "16:15:00" in quality
+    assert "close_is_final" in quality
+    assert "current_time" not in quality
     assert "close_date = g.option_expiry" in quality
     assert "option_expired" in contracts
-    assert "side_rn" in summary
+    assert "n_mutual" in summary
+    assert "side_rn" not in summary
+
+
+def test_sum_stats_mixes_symbols_with_and_without_income_net():
+    from app.trader_story import _sum_stats
+
+    book = {
+        "JEPI": {"stats": {"premium_collected": 10.0, "rolls": 1, "accounts": ["A"]}},
+        "SPXW": {"stats": {
+            "premium_collected": 4.0, "rolls": 0,
+            "income_net": -50.0, "closed_shorts": 1, "accounts": ["B"],
+        }},
+    }
+    totals = _sum_stats(book)
+    assert totals["premium_collected"] == 14
+    assert totals["rolls"] == 1
+    assert totals["income_net"] == -50
+    assert totals["accounts"] == ["A", "B"]
+    # The other order: the first symbol has the key, the second does not.
+    flipped = {
+        "SPXW": book["SPXW"],
+        "JEPI": book["JEPI"],
+    }
+    again = _sum_stats(flipped)
+    assert again["income_net"] == -50
+    assert again["premium_collected"] == 14
+
+
+def test_close_is_final_follows_the_price_row():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from current_position_stock_price import close_is_final
+
+    ny = ZoneInfo("America/New_York")
+    morning = datetime(2026, 6, 1, 10, 0, tzinfo=ny)
+    settled = datetime(2026, 6, 1, 16, 15, tzinfo=ny)
+    assert close_is_final(date(2026, 5, 29), morning) is True
+    assert close_is_final(date(2026, 6, 1), morning) is False
+    assert close_is_final(date(2026, 6, 1), settled) is True
+
+
+def test_round_trip_if_held_uses_its_own_quantity():
+    from app.held_chart import stamp_held_column
+
+    chart = {
+        "tenant_id": "t",
+        "trade_symbol": "SPXW  260302C06000000",
+        "open_date": "2026-03-02",
+        "contracts": 9,
+        "direction": "Bought",
+        "expiry_price": 2.0,
+        "pnl_if_held": 900.0,
+        "difference": -900.0,
+        "dom_id": "h1",
+    }
+    trip = {
+        "type": "option",
+        "tenant_id": "t",
+        "trade_symbol": "SPXW  260302C06000000",
+        "open_date": "2026-03-02",
+        "direction": "Bought",
+        "quantity": 1,
+        "premium_paid": 100,
+        "pnl": 50,
+    }
+    stamp_held_column([chart], [trip])
+    # $2 intrinsic × 100 × 1 contract, minus $100 paid.
+    assert trip["pnl_if_held"] == 100
+    other = dict(trip, pnl=80, premium_paid=120)
+    from app.held_chart import expand_held_round_trips
+    stamp_held_column([chart], [trip, other])
+    cards = expand_held_round_trips([chart], [trip, other])
+    assert [c["contracts"] for c in cards] == [1, 1]
+    assert cards[0]["pnl_if_held"] == 100
+    assert cards[1]["pnl_if_held"] == 80
+
+
+def test_phone_chart_ticks_and_more_target():
+    from pathlib import Path
+
+    html = (Path(__file__).resolve().parents[1] / "app/templates/position_detail.html").read_text()
+    assert "min-width: 44px" in html
+    assert "raw.slice(5, 10)" in html
+    assert "budget = narrow ? 3 : 8" in html

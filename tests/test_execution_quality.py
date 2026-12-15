@@ -737,6 +737,58 @@ def test_verdicts_pending_counts_a_spread_as_one():
     assert vicr["short_label"] == "$190 / $210 put spread"
 
 
+def test_same_day_long_call_and_put_stay_singles():
+    day = date(2026, 3, 2)
+    df = pd.DataFrame([
+        _row(symbol="SPXW", trade_symbol="SPXW-C", option_type="C",
+             option_strike=6000.0, direction="Bought",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=-20.0),
+        _row(symbol="SPXW", trade_symbol="SPXW-P", option_type="P",
+             option_strike=5900.0, direction="Bought",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=15.0),
+    ])
+    landed = verdicts_landed(df, day - timedelta(days=1), day)
+    assert len(landed) == 2
+    assert all(v["structure"] is None for v in landed)
+
+
+def test_multi_day_bought_call_and_put_stay_a_strangle():
+    opened = date(2026, 3, 2)
+    expiry = date(2026, 3, 20)
+    df = pd.DataFrame([
+        _row(symbol="IWM", trade_symbol="IWM-C", option_type="C",
+             option_strike=220.0, direction="Bought",
+             open_date=opened, option_expiry=expiry,
+             early_close_vs_expiry_delta=-10.0),
+        _row(symbol="IWM", trade_symbol="IWM-P", option_type="P",
+             option_strike=200.0, direction="Bought",
+             open_date=opened, option_expiry=expiry,
+             early_close_vs_expiry_delta=-5.0),
+    ])
+    landed = verdicts_landed(df, expiry - timedelta(days=6), expiry)
+    assert len(landed) == 1
+    assert landed[0]["structure"] == "Strangle"
+
+
+def test_same_day_short_call_and_put_stay_a_strangle():
+    day = date(2026, 3, 2)
+    df = pd.DataFrame([
+        _row(symbol="SPXW", trade_symbol="SPXW-SC", option_type="C",
+             option_strike=6000.0, direction="Sold",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=40.0),
+        _row(symbol="SPXW", trade_symbol="SPXW-SP", option_type="P",
+             option_strike=5900.0, direction="Sold",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=25.0),
+    ])
+    landed = verdicts_landed(df, day - timedelta(days=1), day)
+    assert len(landed) == 1
+    assert landed[0]["structure"] == "Strangle"
+
+
 def test_two_same_direction_puts_stay_independent():
     """Two cash-secured puts, same expiry, no long leg — not a spread."""
     df = pd.DataFrame([

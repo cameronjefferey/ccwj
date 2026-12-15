@@ -841,7 +841,11 @@
         .leg-tag-open {
             display: inline-flex;
             align-items: center;
+            min-width: 44px;
+            box-sizing: border-box;
+            justify-content: center;
         }
+        .pd-more summary { padding: 0 12px; }
     }
     .pd-more dl {
         display: grid;
@@ -2738,10 +2742,19 @@
                     x: {
                         grid: { display: false },
                         ticks: {
-                            maxTicksLimit: (window.innerWidth || 800) < 520 ? 4 : 8,
                             maxRotation: 0,
-                            autoSkip: true,
-                            padding: 8
+                            autoSkip: false,
+                            padding: 8,
+                            callback: function (value, index) {
+                                var labels = (this.chart && this.chart.data && this.chart.data.labels) || [];
+                                var narrow = (window.innerWidth || 800) < 520;
+                                var budget = narrow ? 3 : 8;
+                                var step = Math.max(1, Math.ceil(labels.length / budget));
+                                if (index % step !== 0) return '';
+                                var raw = String(labels[index] == null ? '' : labels[index]);
+                                if (narrow && raw.length >= 10) return raw.slice(5, 10);
+                                return raw;
+                            }
                         }
                     },
                     y: {

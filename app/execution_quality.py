@@ -761,6 +761,15 @@ def _fmt_strikes(members):
     return " / ".join(bits)
 
 
+def _is_same_day_long_buy(row):
+    """Bought contract that expires the day it was opened."""
+    if str(row.get("direction") or "") != "Bought":
+        return False
+    opened = str(row.get("open_date") or "")[:10]
+    expiry = str(row.get("option_expiry") or "")[:10]
+    return bool(opened) and opened == expiry
+
+
 def _structure_kind(members):
     sides = {_option_side(m) for m in members} - {""}
     dirs = {str(m.get("direction") or "") for m in members}
@@ -888,7 +897,17 @@ def _cluster_structure_groups(records):
             continue
         sides = {_option_side(m) for m in members} - {""}
         if sides >= {"C", "P"}:
-            groups.append(members)
+            # Same-day expiry, date-only fills: a long call and a long
+            # put bought that morning are two scalps, not a strangle.
+            # Shorts and anything opened before expiry still group.
+            scalp_ids = {id(m) for m in members if _is_same_day_long_buy(m)}
+            scalps = [m for m in members if id(m) in scalp_ids]
+            rest = [m for m in members if id(m) not in scalp_ids]
+            groups.extend([[m] for m in scalps])
+            if len(rest) >= 2 and _is_multi_leg_structure(rest):
+                groups.append(rest)
+            else:
+                groups.extend([[m] for m in rest])
             continue
         groups.extend(_pair_vertical_legs(members))
     return groups

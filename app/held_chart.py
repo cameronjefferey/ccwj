@@ -346,6 +346,43 @@ def outcome_pill(difference):
     return f"{amount} less if held"
 
 
+def _held_for_round_trip(chart, outcome):
+    """One round trip is graded on its own quantity.
+
+    The chart is the whole contract. A same-day re-entry that the page
+    split into a 1-lot must not inherit a 9-lot settlement.
+    """
+    full = chart.get("pnl_if_held")
+    full_delta = chart.get("difference")
+    try:
+        qty = abs(float(outcome.get("quantity") or 0))
+        chart_qty = abs(float(chart.get("contracts") or 0))
+    except (TypeError, ValueError):
+        return full, full_delta
+    if qty <= 0 or chart_qty <= 0 or abs(qty - chart_qty) < 0.01:
+        return full, full_delta
+    intrinsic = chart.get("expiry_price")
+    if intrinsic is None:
+        return full, full_delta
+    direction = str(outcome.get("direction") or chart.get("direction") or "")
+    settlement = float(intrinsic) * 100.0 * qty
+    if direction == "Sold":
+        open_cash = abs(float(outcome.get("premium_received") or 0))
+        if_held = open_cash - settlement
+    else:
+        paid = outcome.get("premium_paid")
+        if paid is None:
+            paid = outcome.get("cost") or 0
+        if_held = -abs(float(paid)) + settlement
+    if_held = round(if_held, 2)
+    realized = outcome.get("pnl")
+    if realized is None:
+        realized = outcome.get("realized_pnl")
+    if realized is None:
+        return if_held, full_delta
+    return if_held, round(float(realized) - if_held, 2)
+
+
 def stamp_held_column(charts, outcomes):
     """Mark early-closed option rows that have an expiry counterfactual.
 
@@ -382,12 +419,78 @@ def stamp_held_column(charts, outcomes):
                 chart = matches[0]
         if chart is None:
             continue
-        delta = chart.get("difference")
+        if_held, delta = _held_for_round_trip(chart, outcome)
         outcome["held_id"] = chart.get("dom_id")
         outcome["held_pill"] = outcome_pill(delta)
-        outcome["pnl_if_held"] = chart.get("pnl_if_held")
+        outcome["pnl_if_held"] = if_held
         outcome["held_better"] = delta is not None and float(delta) < 0
     return outcomes
+
+
+def expand_held_round_trips(charts, outcomes):
+    """One If-held card per round trip, on that trip's quantity.
+
+    A reused strike is one warehouse row whose contract count is every
+    buy that day. The legs table already split those buys. Each card
+    then uses its own quantity instead of that sum.
+    """
+    if not charts or not outcomes:
+        return charts
+    grouped = {}
+    for outcome in outcomes:
+        if str(outcome.get("type") or "") != "option":
+            continue
+        if outcome.get("pnl_if_held") is None:
+            continue
+        key = (
+            str(outcome.get("tenant_id") or ""),
+            str(outcome.get("trade_symbol") or ""),
+            str(outcome.get("open_date") or "")[:10],
+        )
+        grouped.setdefault(key, []).append(outcome)
+    expanded = []
+    for chart in charts:
+        key = (
+            str(chart.get("tenant_id") or ""),
+            str(chart.get("trade_symbol") or ""),
+            str(chart.get("open_date") or "")[:10],
+        )
+        chart_qty = abs(float(chart.get("contracts") or 0))
+        trips = [
+            row for row in grouped.get(key, [])
+            if 0 < abs(float(row.get("quantity") or 0)) < chart_qty - 0.01
+        ]
+        if len(trips) < 2:
+            expanded.append(chart)
+            continue
+        for index, trip in enumerate(trips):
+            piece = dict(chart)
+            qty = abs(float(trip.get("quantity") or 0))
+            if_held = trip.get("pnl_if_held")
+            realized = trip.get("pnl")
+            if realized is None:
+                realized = trip.get("realized_pnl")
+            realized_r = round(float(realized or 0), 2)
+            if_held_r = round(float(if_held or 0), 2)
+            delta = round(realized_r - if_held_r, 2)
+            piece["contracts"] = int(round(qty)) if abs(qty - round(qty)) < 0.01 else qty
+            piece["realized_pnl"] = realized_r
+            piece["pnl_if_held"] = if_held_r
+            piece["difference"] = delta
+            piece["realized_display"] = _signed_money(realized_r)
+            piece["if_held_display"] = _signed_money(if_held_r)
+            piece["difference_display"] = outcome_pill(delta)
+            piece["dom_id"] = f"{chart.get('dom_id') or 'held'}-t{index}"
+            basis = abs(float(trip.get("premium_paid") or 0)) or abs(
+                float(trip.get("premium_received") or 0)
+            )
+            if qty > 0 and basis > 0:
+                open_px = basis / (qty * 100.0)
+                piece["open_price"] = round(open_px, 4)
+                piece["open_price_display"] = _price_display(open_px)
+            trip["held_id"] = piece["dom_id"]
+            expanded.append(piece)
+    return expanded
 
 
 def peek_held_summary(charts, limit=48):
@@ -433,7 +536,13 @@ def _chart_for_row(row, prices, marks, *, keep, label_for):
     exp_d = _as_date(row.get("option_expiry"))
     if open_d is None or close_d is None or exp_d is None:
         return None
-    if not (open_d <= close_d < exp_d):
+    # A longer contract closed on its expiry date was held through
+    # the session: no dashed tail. A same-day expiry (open that
+    # morning) still has a counterfactual, graded on its own quantity.
+    if open_d == exp_d:
+        if not (open_d <= close_d <= exp_d):
+            return None
+    elif not (open_d <= close_d < exp_d):
         return None
     if keep is not None and not keep(open_d):
         return None

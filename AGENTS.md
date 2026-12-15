@@ -585,11 +585,16 @@ What's working:
 - Win/Loss Matrix (DTE vs Strike Distance) per strategy. 0DTE and
   index underlyings use tighter moneyness bins and a 0DTE row; equity
   options held more than a day keep the wider bins. The matrix starts
-  closed. The headline win rate matches the legs table (a spread is
-  one result, a single is one). Same-day 0DTE call buys and put buys
-  stay Long Call and Long Put. A same-day close is graded for If-held
-  only after that session's settlement close is final (4:15pm ET).
-  Expirations are not trades. Credit-spread "% kept" uses the net credit.
+  closed. The headline win rate is the Positions list count from
+  `positions_summary`: a vertical is one result when each short pairs
+  with a mutually nearest long, and an uneven or ambiguous day is one
+  result. Same-day 0DTE call buys and put buys stay Long Call and Long
+  Put, including on Overview and the weekly email. A same-day close is
+  graded for If-held only when that price row is the final close
+  (`close_is_final`), which the loader sets for prior dates and for
+  today only after 4:15pm ET. Each same-day round trip is graded on
+  its own quantity. Expirations are not trades. Credit-spread "% kept"
+  uses the net credit.
 - Expandable raw trades per leg (click arrow to see underlying transactions)
 - KPIs recalculated per-leg when filtered
 - Strategy breakdown table filtered by leg
