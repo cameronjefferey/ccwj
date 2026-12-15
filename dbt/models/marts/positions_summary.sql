@@ -18,8 +18,30 @@
       total_return is preserved as an alias of total_pnl for back-compat.
 */
 
-with classified as (
-    select * from {{ ref('int_strategy_classification') }}
+with option_quantities as (
+    select
+        tenant_id,
+        account,
+        user_id,
+        trade_symbol,
+        max(greatest(
+            coalesce(contracts_sold_to_open, 0),
+            coalesce(contracts_bought_to_open, 0)
+        )) as quantity
+    from {{ ref('int_option_contracts') }}
+    group by 1, 2, 3, 4
+),
+
+classified as (
+    select
+        s.*,
+        q.quantity
+    from {{ ref('int_strategy_classification') }} s
+    left join option_quantities q
+        on (s.tenant_id is not distinct from q.tenant_id)
+        and s.account = q.account
+        and (s.user_id is not distinct from q.user_id)
+        and s.trade_symbol = q.trade_symbol
 ),
 
 dividends as (
@@ -32,8 +54,10 @@ symbol_meta as (
 
 ---------------------------------------------------------------------
 -- One win/loss per outcome. A same-day spread (both legs share
--- open_date and expiry) is one outcome. Standalone contracts and
--- equity sessions stay one row each (trade_symbol is unique).
+-- open_date, expiry, and contract count) is one outcome. Contract count is
+-- load-bearing: unequal call/put sides are independent structures, not one
+-- net iron condor. Standalone contracts and equity sessions stay one row
+-- each (trade_symbol is unique).
 -- $0 rounds to neither.
 ---------------------------------------------------------------------
 outcome_units as (
@@ -52,7 +76,9 @@ outcome_units as (
             then concat(
                 coalesce(cast(open_date as string), ''),
                 '|',
-                coalesce(cast(option_expiry as string), '')
+                coalesce(cast(option_expiry as string), ''),
+                '|',
+                cast(round(coalesce(quantity, 0), 9) as string)
             )
             else trade_symbol
         end as unit_key,

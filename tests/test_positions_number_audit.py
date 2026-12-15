@@ -18,6 +18,20 @@ def test_closed_trade_average_uses_one_unit_per_spread():
     assert "COUNTIF(c.status = 'Closed')" not in runtime
 
 
+def test_positions_outcome_grain_keeps_unequal_structures_separate():
+    """The mart and date-filter query must match the quantity-aware readers."""
+    sql = (ROOT / "dbt/models/marts/positions_summary.sql").read_text()
+    runtime = (ROOT / "app/positions_page.py").read_text()
+
+    assert "contracts_sold_to_open" in sql
+    assert "contracts_bought_to_open" in sql
+    assert "cast(round(coalesce(quantity, 0), 9) as string)" in sql
+
+    assert "contracts_sold_to_open" in runtime
+    assert "contracts_bought_to_open" in runtime
+    assert "CAST(ROUND(COALESCE(quantity, 0), 9) AS STRING)" in runtime
+
+
 def test_strategy_table_weights_average_pnl_by_closed_trades():
     from app.positions_page import strategy_rollup_frame
 

@@ -166,16 +166,31 @@ DATE_FILTERED_QUERY = """
 -- here AND verify with the integration test
 -- tests/test_positions_filter_discipline.py::test_date_filtered_at_full_window_matches_mart.
 WITH classified AS (
-    SELECT *
-    FROM `ccwj-dbt.analytics.int_strategy_classification`
-    WHERE open_date <= @end_date
-      AND COALESCE(close_date, CURRENT_DATE()) >= @start_date
+    SELECT
+        s.*,
+        CASE
+            WHEN s.trade_group_type = 'option_contract' THEN (
+                SELECT MAX(GREATEST(
+                    COALESCE(c.contracts_sold_to_open, 0),
+                    COALESCE(c.contracts_bought_to_open, 0)
+                ))
+                FROM `ccwj-dbt.analytics.int_option_contracts` c
+                WHERE c.tenant_id IS NOT DISTINCT FROM s.tenant_id
+                  AND c.account = s.account
+                  AND c.user_id IS NOT DISTINCT FROM s.user_id
+                  AND c.trade_symbol = s.trade_symbol
+            )
+        END AS quantity
+    FROM `ccwj-dbt.analytics.int_strategy_classification` s
+    WHERE s.open_date <= @end_date
+      AND COALESCE(s.close_date, CURRENT_DATE()) >= @start_date
       {tenant_filter}
 ),
 
--- Same outcome grain as positions_summary: a same-day spread is one
--- win/loss. $0 is neither. ATTRIBUTION_INVARIANT with the mart's
--- outcome_units / unit_counts CTEs.
+-- Same outcome grain as positions_summary: a same-day spread with the same
+-- contract count is one win/loss. Unequal call/put sides stay independent.
+-- $0 is neither. ATTRIBUTION_INVARIANT with the mart's outcome_units /
+-- unit_counts CTEs.
 outcome_units AS (
     SELECT
         tenant_id,
@@ -192,7 +207,9 @@ outcome_units AS (
             THEN CONCAT(
                 COALESCE(CAST(open_date AS STRING), ''),
                 '|',
-                COALESCE(CAST(option_expiry AS STRING), '')
+                COALESCE(CAST(option_expiry AS STRING), ''),
+                '|',
+                CAST(ROUND(COALESCE(quantity, 0), 9) AS STRING)
             )
             ELSE trade_symbol
         END AS unit_key,
