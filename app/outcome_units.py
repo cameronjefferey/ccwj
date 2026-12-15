@@ -503,10 +503,13 @@ def _make_vertical(short, long, short_meta, long_meta):
     # so the percent stays readable.
     gross = collected if collected >= 0.01 else protection
     net_is_dust = gross >= 0.01 and abs(net) < 0.10 * gross
-    if net >= 0.01 and not net_is_dust:
+    if net_is_dust:
+        basis = gross
+        direction = "Bought" if net < 0 else "Sold"
+    elif net >= 0.01:
         basis = net
         direction = "Sold"
-    elif net <= -0.01 and not net_is_dust:
+    elif net <= -0.01:
         basis = abs(net)
         direction = "Bought"
     elif collected >= 0.01:

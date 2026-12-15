@@ -1202,10 +1202,18 @@ def _close_phrase(cash):
 
 
 def _worth_phrase(expiry_cash):
-    """What the option (or the net spread) was worth at expiry."""
+    """What the option (or the net spread) was worth at expiry.
+
+    A negative settlement is a cost (a short finished in the money).
+    Saying it was "worth" that amount reads as a credit.
+    """
     if expiry_cash is None:
         return None
-    return f"Worth {_verdict_money(abs(expiry_cash))} at expiry"
+    if abs(expiry_cash) < 0.005:
+        return "Worth $0 at expiry"
+    if expiry_cash < 0:
+        return f"Would have cost {_verdict_money(expiry_cash)} at expiry"
+    return f"Worth {_verdict_money(expiry_cash)} at expiry"
 
 
 def _outcome_phrase(delta):

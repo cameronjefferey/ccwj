@@ -417,7 +417,7 @@ def test_overview_graded_verdicts_include_every_past_expiry():
     assert [v["symbol"] for v in landed] == ["BE", "SOFI"]
     be = next(v for v in landed if v["symbol"] == "BE")
     assert be["closed_label"] == "Paid $180 to close"
-    assert be["worth_label"] == "Worth $1,000 at expiry"
+    assert be["worth_label"] == "Would have cost $1,000 at expiry"
     assert be["outcome_label"] == "Saved $820"
     assert be["landed_label"].endswith(", 2025")
     assert "2026" not in next(v for v in landed if v["symbol"] == "SOFI")["landed_label"]
@@ -429,6 +429,14 @@ def test_overview_graded_verdicts_include_every_past_expiry():
     assert pending["items"][0]["symbol"] == "LITE"
     assert pending["items"][0]["short_label"] == "$1100 call"
     assert "2026" not in pending["items"][0]["expiry_label"]
+
+
+def test_worth_phrase_names_a_liability_as_a_cost():
+    from app.execution_quality import _worth_phrase
+
+    assert _worth_phrase(-7810) == "Would have cost $7,810 at expiry"
+    assert _worth_phrase(1000) == "Worth $1,000 at expiry"
+    assert _worth_phrase(0) == "Worth $0 at expiry"
 
 
 def test_overview_normalizes_legacy_share_quantity_before_the_facts():
@@ -517,10 +525,10 @@ def test_graded_spread_is_one_verdict_with_net_cash():
     assert vicr["structure"] == "Put Spread"
     assert vicr["label"] == "$190 / $210 put spread"
     assert vicr["delta"] == 1200.0
-    # Paid 400, received 100 → paid $300 net. Short intrinsic 2000,
-    # long intrinsic 500 → the spread was worth $1,500 at expiry.
+    # Paid 400, received 100 → paid $300 net. Short owes 2000,
+    # long receives 500 → holding would have cost $1,500.
     assert vicr["closed_label"] == "Paid $300 to close"
-    assert vicr["worth_label"] == "Worth $1,500 at expiry"
+    assert vicr["worth_label"] == "Would have cost $1,500 at expiry"
     assert vicr["outcome_label"] == "Saved $1,200"
     assert vicr["landed_label"].endswith(", 2025")
     assert total["n"] == 1
@@ -597,7 +605,7 @@ def test_execution_card_renders_the_graded_list_and_hides_when_empty():
     waiting = html.index("Waiting on expiry")
     assert paid < total_at < waiting
     assert "Paid $180 to close" in html
-    assert "Worth $1,000 at expiry" in html
+    assert "Would have cost $1,000 at expiry" in html
     assert "Saved $820" in html
     assert "Closing early saved $775 across 2 verdicts" in html
     assert ", 2025" in html

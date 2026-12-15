@@ -75,6 +75,29 @@ def test_posted_expiry_settlement_is_not_a_roll():
     assert stats["rolls"] == 0
 
 
+def test_spread_wing_close_is_not_a_directional_result():
+    """A named spread's long is a hedge. Only the standalone long counts."""
+    df = _trades([
+        (date(2025, 1, 2), "option_sell_to_open", "Call",
+         "RKLB 250117C00037000", 1, 5.0, 500.0),
+        (date(2025, 1, 2), "option_buy_to_open", "Call",
+         "RKLB 250117C00040000", 1, 2.0, -200.0),
+        (date(2025, 1, 2), "option_buy_to_open", "Call",
+         "RKLB 250221C00045000", 1, 3.0, -300.0),
+        (date(2025, 1, 10), "option_sell_to_close", "Call",
+         "RKLB 250117C00040000", 1, 0.5, 50.0),
+        (date(2025, 1, 10), "option_sell_to_close", "Call",
+         "RKLB 250221C00045000", 1, 8.0, 800.0),
+    ])
+    _, _, stats = build_position_story(df, None)
+    # Wing: paid 200, received 50. Standalone: paid 300, received 800.
+    assert stats["long_opens"] == 1
+    assert stats["long_wins"] == 1
+    assert stats["long_losses"] == 0
+    assert stats["long_win_total"] == 500
+    assert stats["long_loss_total"] == 0
+
+
 def test_income_net_tile_keeps_its_place_when_the_net_is_small():
     from app.position_story import _new_stats, _story_tiles
 

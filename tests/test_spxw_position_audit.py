@@ -262,6 +262,15 @@ def test_credit_spread_kept_uses_the_net_credit():
     dust = group_vertical_spreads([dust_short, dust_long])
     assert dust[0]["net_credit"] == 10
     assert dust[0]["return_pct"] == 2.0
+    assert dust[0]["direction"] == "Sold"
+    # A net debit that is tiny next to the gross stays a debit.
+    # The percent uses the gross; the label does not flip to Sold.
+    debit_short = {**short, "pnl": 500, "premium_received": 500}
+    debit_long = {**long, "pnl": -540, "premium_paid": 540}
+    debit = group_vertical_spreads([debit_short, debit_long])
+    assert debit[0]["net_credit"] == -40
+    assert debit[0]["direction"] == "Bought"
+    assert debit[0]["return_pct"] == -8.0
 
 
 def test_same_day_reentry_pairs_in_a_stable_order_and_is_marked_estimated():

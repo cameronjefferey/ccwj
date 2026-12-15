@@ -700,7 +700,7 @@ def _day_headline(day_fills, state_by_account, multi_account, stats,
                             stats["short_calls"] += 1
                 else:
                     closed = st.opt(c["trade_symbol"])
-                    if closed.get("opened_long"):
+                    if closed.get("opened_long") and not closed.get("hedge"):
                         close_net = closed["net"] - abs(c["quantity"])
                         if abs(close_net) < 0.0001:
                             _record_long_outcome(
@@ -1611,7 +1611,7 @@ def _phrase_option(f, st, day_ctx=None, stats=None):
                 stats["contract_losses"] += 1
                 stats["contract_loss_total"] += abs(pnl)
                 outcome = f"taking the {_money(pnl)} loss"
-            if rec.get("opened_long"):
+            if rec.get("opened_long") and not rec.get("hedge"):
                 _record_long_outcome(stats, pnl)
             return f"Sold the {strike} {otype}s ({exp}) for {_money(amt)} — {outcome}."
         return f"Sold {_contracts(n)} of the {strike} {otype} ({exp}) for {_money(amt)}."
@@ -1637,7 +1637,7 @@ def _phrase_option(f, st, day_ctx=None, stats=None):
             stats["expired_lost_premium"] += abs(premium)
             stats["contract_losses"] += 1
             stats["contract_loss_total"] += abs(premium)
-            if rec.get("opened_long"):
+            if rec.get("opened_long") and not rec.get("hedge"):
                 _record_long_outcome(stats, premium)
             return (
                 f"The {strike} {otype} expired worthless — "
@@ -1679,7 +1679,7 @@ def _phrase_option(f, st, day_ctx=None, stats=None):
         opened_long = rec.get("opened_long")
         rec["net"] = 0.0
         rec["cash"] = 0.0
-        if opened_long and not was_short:
+        if opened_long and not was_short and not rec.get("hedge"):
             _record_long_outcome(stats, prior_cash)
         if not (was_short or was_long):
             # Untracked contract (opened before our window, or the OCC
@@ -2981,6 +2981,9 @@ def _story_tiles(stats):
                 tone = "neg"
             else:
                 tone = "neutral"
+            # Closed standalone longs only. Strategies' Long Call and
+            # Long Put total also includes open marks and buys from
+            # before the fill tape, so the two dollars are not the same.
             if closed == stats["long_opens"]:
                 sub = (f"net across "
                        f"{_plural(stats['long_opens'], 'long-option purchase')}")
