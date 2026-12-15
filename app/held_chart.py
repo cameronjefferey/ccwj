@@ -583,7 +583,10 @@ def _chart_for_row(row, prices, marks, *, keep, label_for):
         prices=prices,
         mark_days=mark_days,
     )
-    if len(points) < 2:
+    # A same-day trade can be one point when the settlement price is
+    # missing. The If-held dollar is already known from the warehouse
+    # delta, so the legs column still shows it.
+    if len(points) < 2 and not (open_d == close_d == exp_d):
         return None
 
     label, expiry_label = _contract_label(option_type, strike, exp_d)
@@ -737,6 +740,24 @@ def _build_points(*, open_d, close_d, exp_d, open_px, close_px,
             "total": round(price * CONTRACT_MULTIPLIER * contracts, 2),
             "kind": kind,
             "source": source,
+        })
+    # A 0DTE round trip is one calendar date, so the loop above keeps
+    # only the fill. The settlement close is still the If-held comparison.
+    if same_day and expiry_intrinsic is not None and not any(
+        p["kind"] == "expiry" for p in points
+    ):
+        tick = (
+            f"{exp_d.strftime('%b')} {exp_d.day} '{exp_d.strftime('%y')}"
+            if crosses_year else _fmt_day(exp_d)
+        )
+        settle = max(float(expiry_intrinsic), 0.0)
+        points.append({
+            "date": exp_d.isoformat(),
+            "tick": tick,
+            "price": round(settle, 4),
+            "total": round(settle * CONTRACT_MULTIPLIER * contracts, 2),
+            "kind": "expiry",
+            "source": "intrinsic",
         })
     return points, held_from_marks, held_estimated
 

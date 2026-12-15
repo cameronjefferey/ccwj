@@ -392,6 +392,70 @@ def test_models_keep_the_0dte_guards():
     assert "option_expired" in contracts
     assert "n_mutual" in summary
     assert "side_rn" not in summary
+    assert "a.open_date = a.option_expiry" in classify
+    assert "rn_short = 1 and rn_long = 1" in classify
+
+
+def test_same_day_extra_longs_are_not_the_spread():
+    """One short and five longs. Only the nearest same-size long is the spread."""
+    day = "2026-11-25"
+    rows = [
+        {"trade_symbol": "SHORT", "direction": "Sold", "strike": 7045, "qty": 1,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "WING", "direction": "Bought", "strike": 7050, "qty": 1,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "FAR1", "direction": "Bought", "strike": 7010, "qty": 1,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "FAR2", "direction": "Bought", "strike": 7100, "qty": 1,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "FAR3", "direction": "Bought", "strike": 7200, "qty": 1,
+         "open": day, "expiry": day, "option_type": "C"},
+        {"trade_symbol": "FAR4", "direction": "Bought", "strike": 7300, "qty": 1,
+         "open": day, "expiry": day, "option_type": "C"},
+    ]
+    matched = _same_day_spread_symbols(rows)
+    assert matched == {"SHORT", "WING"}
+    # A long opened before expiry still pairs with the short. Multi-day
+    # detection is unchanged by this helper: it only looks at 0DTE rows.
+    later = {
+        "trade_symbol": "LEAP", "direction": "Bought", "strike": 8000, "qty": 1,
+        "open": "2026-11-01", "expiry": "2026-12-18", "option_type": "C",
+    }
+    assert later["trade_symbol"] not in _same_day_spread_symbols(rows + [later])
+
+
+def _same_day_spread_symbols(rows):
+    """Mirror of same_day_spread_legs: mutual nearest, same quantity first."""
+    shorts = [r for r in rows if r["direction"] == "Sold" and r["open"] == r["expiry"]]
+    longs = [r for r in rows if r["direction"] == "Bought" and r["open"] == r["expiry"]]
+    pairs = []
+    for short in shorts:
+        for long in longs:
+            if short["option_type"] != long["option_type"]:
+                continue
+            pairs.append((short, long))
+
+    def rank(left, rights, other_key):
+        return min(
+            rights,
+            key=lambda r: (
+                0 if abs(left["qty"] - r["qty"]) < 0.01 else 1,
+                abs(left["strike"] - r["strike"]),
+                r["trade_symbol"],
+            ),
+        ) if rights else None
+
+    matched = set()
+    for short in shorts:
+        candidates = [long for s, long in pairs if s is short]
+        if not candidates:
+            continue
+        long = rank(short, candidates, "trade_symbol")
+        back = [s for s, lg in pairs if lg is long]
+        if rank(long, back, "trade_symbol") is short:
+            matched.add(short["trade_symbol"])
+            matched.add(long["trade_symbol"])
+    return matched
 
 
 def test_sum_stats_mixes_symbols_with_and_without_income_net():
@@ -476,3 +540,12 @@ def test_phone_chart_ticks_and_more_target():
     assert "min-width: 44px" in html
     assert "raw.slice(5, 10)" in html
     assert "budget = narrow ? 3 : 8" in html
+    assert "height: 40px" in html
+    assert ".pd-sector-chip" in html
+    assert "pd-show-earlier" in html
+    root = Path(__file__).resolve().parents[1]
+    base = (root / "app/templates/base.html").read_text()
+    strip = (root / "app/templates/_symbol_tabstrip.html").read_text()
+    assert "min-height: 40px" in base
+    assert "height: 40px" in base
+    assert "min-height: 40px" in strip

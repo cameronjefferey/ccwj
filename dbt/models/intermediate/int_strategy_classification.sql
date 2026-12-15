@@ -235,7 +235,68 @@ equity_from_assignment as (
 
 ---------------------------------------------------------------------
 -- 3. Detect spread pairs (bought + sold, same underlying / expiry / type)
+--
+-- Same-day expiry pairs are computed first. BigQuery CTEs cannot see a
+-- later name, and spread_legs unions those matched symbols in.
 ---------------------------------------------------------------------
+same_day_vertical_pairs as (
+    select
+        s.tenant_id,
+        s.account,
+        s.user_id,
+        s.trade_symbol as short_symbol,
+        l.trade_symbol as long_symbol,
+        abs(s.option_strike - l.option_strike) as dist,
+        case
+            when abs(
+                greatest(coalesce(s.contracts_sold_to_open, 0), coalesce(s.contracts_bought_to_open, 0))
+                - greatest(coalesce(l.contracts_sold_to_open, 0), coalesce(l.contracts_bought_to_open, 0))
+            ) < 0.01 then 0
+            else 1
+        end as qty_gap
+    from option_contracts s
+    join option_contracts l
+        on s.account = l.account
+        and (s.user_id is not distinct from l.user_id)
+        and (s.tenant_id is not distinct from l.tenant_id)
+        and s.underlying_symbol = l.underlying_symbol
+        and s.option_expiry = l.option_expiry
+        and s.option_type = l.option_type
+        and s.option_strike != l.option_strike
+        and s.direction = 'Sold'
+        and l.direction = 'Bought'
+        and s.open_date = s.option_expiry
+        and l.open_date = l.option_expiry
+),
+
+same_day_ranked as (
+    select
+        *,
+        row_number() over (
+            partition by tenant_id, account, user_id, short_symbol
+            order by qty_gap, dist, long_symbol
+        ) as rn_short,
+        row_number() over (
+            partition by tenant_id, account, user_id, long_symbol
+            order by qty_gap, dist, short_symbol
+        ) as rn_long
+    from same_day_vertical_pairs
+),
+
+-- 0DTE, date-only fills. Each short takes the mutually nearest long of
+-- the same type and expiry, preferring the same contract count. A day
+-- with one short and five longs keeps one spread; the other longs are
+-- not in this set, so they stay Long Call / Long Put.
+same_day_spread_legs as (
+    select tenant_id, account, user_id, short_symbol as trade_symbol
+    from same_day_ranked
+    where rn_short = 1 and rn_long = 1
+    union distinct
+    select tenant_id, account, user_id, long_symbol as trade_symbol
+    from same_day_ranked
+    where rn_short = 1 and rn_long = 1
+),
+
 spread_legs as (
     -- All trade_symbols that are part of a spread.
     -- Self-join keyed on (account, user_id) so two users with the same
@@ -266,6 +327,13 @@ spread_legs as (
             or (a.open_date <= coalesce(b.close_date, current_date())
                 and b.open_date <= coalesce(a.close_date, current_date()))
         )
+        -- Same-day expiry with date-only fills is paired below: only the
+        -- long that mutually matches a short. Extra longs that day are
+        -- not spreads.
+        and not (
+            a.open_date = a.option_expiry
+            and b.open_date = b.option_expiry
+        )
 
     union distinct
 
@@ -285,6 +353,15 @@ spread_legs as (
             or (a.open_date <= coalesce(b.close_date, current_date())
                 and b.open_date <= coalesce(a.close_date, current_date()))
         )
+        and not (
+            a.open_date = a.option_expiry
+            and b.open_date = b.option_expiry
+        )
+
+    union distinct
+
+    select tenant_id, account, user_id, trade_symbol
+    from same_day_spread_legs
 ),
 
 ---------------------------------------------------------------------

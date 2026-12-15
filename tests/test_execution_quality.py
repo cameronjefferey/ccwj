@@ -737,6 +737,63 @@ def test_verdicts_pending_counts_a_spread_as_one():
     assert vicr["short_label"] == "$190 / $210 put spread"
 
 
+def test_biggest_swings_score_a_spread_once():
+    day = date(2026, 11, 25)
+    rows = [
+        _row(symbol="SPXW", trade_symbol="SHORT", option_type="C",
+             option_strike=7045.0, direction="Sold",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=219794.0, strategy="Call Spread"),
+        _row(symbol="SPXW", trade_symbol="WING", option_type="C",
+             option_strike=7050.0, direction="Bought",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=-215980.0, strategy="Call Spread"),
+        _row(symbol="SPXW", trade_symbol="OTHER", option_type="C",
+             option_strike=7100.0, direction="Bought",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=4000.0, strategy="Long Call"),
+    ]
+    out = summarize_execution(pd.DataFrame(rows), min_graded=2)
+    deltas = [ex["delta"] for ex in out["examples"]]
+    assert 219794.0 not in deltas
+    assert -215980.0 not in deltas
+    assert any(abs(d - 3814.0) < 0.01 for d in deltas)
+
+
+def test_spread_wing_stays_with_the_short_when_a_put_is_present():
+    day = date(2026, 11, 25)
+    longs = [7010.0, 7100.0, 7200.0, 7300.0]
+    rows = [
+        _row(symbol="SPXW", trade_symbol="SHORT", option_type="C",
+             option_strike=7045.0, direction="Sold",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=1000.0, strategy="Call Spread"),
+        _row(symbol="SPXW", trade_symbol="WING", option_type="C",
+             option_strike=7050.0, direction="Bought",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=-200.0, strategy="Call Spread"),
+    ]
+    for strike in longs:
+        rows.append(_row(
+            symbol="SPXW", trade_symbol=f"L{int(strike)}", option_type="C",
+            option_strike=strike, direction="Bought",
+            open_date=day, option_expiry=day, close_date=day,
+            early_close_vs_expiry_delta=10.0, strategy="Long Call",
+        ))
+    rows.append(_row(
+        symbol="SPXW", trade_symbol="PUT", option_type="P",
+        option_strike=6000.0, direction="Bought",
+        open_date=day, option_expiry=day, close_date=day,
+        early_close_vs_expiry_delta=15.0, strategy="Long Put",
+    ))
+    landed = verdicts_landed(pd.DataFrame(rows), day - timedelta(days=1), day)
+    spreads = [v for v in landed if v["structure"] == "Call Spread"]
+    assert len(spreads) == 1
+    assert spreads[0]["delta"] == 800.0
+    assert all(v["delta"] != 1000.0 for v in landed)
+    assert sum(1 for v in landed if v["structure"] is None) == 5
+
+
 def test_same_day_long_call_and_put_stay_singles():
     day = date(2026, 3, 2)
     df = pd.DataFrame([

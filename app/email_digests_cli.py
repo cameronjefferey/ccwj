@@ -187,15 +187,25 @@ WITH closes AS (
 )
 SELECT
     q.tenant_id, q.account, q.symbol, q.trade_symbol, q.option_type,
-    q.option_strike, q.option_expiry, q.direction, q.close_date, q.close_type,
+    q.option_strike, q.option_expiry, q.direction, q.open_date,
+    q.close_date, q.close_type,
     q.was_rolled, q.expired_worthless, q.gradeable_early_close,
     q.early_close_vs_expiry_delta, q.contracts, q.cost_to_close,
     q.proceeds_from_close, q.underlying_close_at_expiry, q.intrinsic_at_expiry,
-    c.close_price
+    c.close_price, s.strategy
 FROM `{_PROJECT}.int_option_exit_quality` q
 LEFT JOIN closes c
   ON q.tenant_id = c.tenant_id
  AND q.trade_symbol = c.trade_symbol
+LEFT JOIN (
+    SELECT tenant_id, trade_symbol, ANY_VALUE(strategy) AS strategy
+    FROM `{_PROJECT}.int_strategy_classification`
+    WHERE CAST(user_id AS STRING) = @user_id
+      AND tenant_id IN UNNEST(@tenant_ids)
+    GROUP BY tenant_id, trade_symbol
+) s
+  ON q.tenant_id = s.tenant_id
+ AND q.trade_symbol = s.trade_symbol
 WHERE CAST(q.user_id AS STRING) = @user_id
   AND q.tenant_id IN UNNEST(@tenant_ids)
   AND q.gradeable_early_close

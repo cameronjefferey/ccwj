@@ -916,7 +916,40 @@
         .pd-page #position-chart .form-check {
             margin-left: 0;
             padding-left: 2.4em;
+            min-height: 40px;
+            display: flex;
+            align-items: center;
         }
+        .pd-page #togglePriceLine {
+            width: 40px;
+            height: 40px;
+            margin-top: 0;
+        }
+        .pd-page .pd-hero-scope .ht-ms-hint,
+        .pd-page .pd-hero-scope .ht-ms-btn {
+            min-height: 40px;
+            display: inline-flex;
+            align-items: center;
+        }
+        .pd-sector-chip,
+        .pd-show-earlier {
+            min-height: 40px;
+            display: inline-flex;
+            align-items: center;
+        }
+        .pd-show-earlier { padding: 0 8px; }
+    }
+    .pd-sector-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: .4rem;
+        background: rgba(255,255,255,.12);
+        color: #fff;
+        padding: .15rem .65rem;
+        border-radius: 999px;
+        font-size: .72rem;
+        font-weight: 600;
+        letter-spacing: .02em;
     }
 </style>
 {% endblock %}
@@ -1044,8 +1077,7 @@
             <div class="mt-1 d-flex flex-wrap gap-2 align-items-center">
                 {% if _sector_label or _sub_label %}
                 <a href="{{ scoped_url('sectors') }}#{{ (_sector_label or 'unknown')|replace(' ', '-')|lower }}"
-                   class="text-decoration-none"
-                   style="display:inline-flex; align-items:center; gap:.4rem; background: rgba(255,255,255,.12); color: #fff; padding: .15rem .65rem; border-radius: 999px; font-size: .72rem; font-weight: 600; letter-spacing: .02em;">
+                   class="text-decoration-none pd-sector-chip">
                     {{ _sector_label }}{% if _sector_label and _sub_label %}<span style="opacity:.55;"> / </span>{{ _sub_label }}{% elif _sub_label %}{{ _sub_label }}{% endif %}
                 </a>
                 {% endif %}
@@ -1361,7 +1393,7 @@
             {% if decided %}&middot; {{ winners }}/{{ decided }} winners ({{ (winners / decided * 100) | round(0) | int }}%){% endif %}
             {% endif %}
             {% if legs_hidden %}
-            · <a href="{{ request.full_path }}{{ '&' if '?' in request.full_path else '?' }}show=all">Show {{ legs_hidden }} earlier</a>
+            · <a class="pd-show-earlier" href="{{ request.full_path }}{{ '&' if '?' in request.full_path else '?' }}show=all">Show {{ legs_hidden }} earlier</a>
             {% endif %}
         </p>
     </div>

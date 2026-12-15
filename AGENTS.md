@@ -588,9 +588,13 @@ What's working:
   closed. The headline win rate is the Positions list count from
   `positions_summary`: a vertical is one result when each short pairs
   with a mutually nearest long, and an uneven or ambiguous day is one
-  result. Same-day 0DTE call buys and put buys stay Long Call and Long
-  Put, including on Overview and the weekly email. A same-day close is
-  graded for If-held only when that price row is the final close
+  result. On a same-day expiry, only that matched long is a Call Spread
+  or Put Spread; the other longs that day stay Long Call or Long Put.
+  Same-day 0DTE call buys and put buys stay Long Call and Long Put,
+  including on Overview and the weekly email. A same-day close still
+  shows an If-held dollar (the fill versus the settlement close) when
+  the price path is a single day. A same-day close is graded for If-held
+  only when that price row is the final close
   (`close_is_final`), which the loader sets for prior dates and for
   today only after 4:15pm ET. Each same-day round trip is graded on
   its own quantity. Expirations are not trades. Credit-spread "% kept"

@@ -323,6 +323,56 @@ def test_mark_stored_as_contract_dollars_is_normalized_per_share():
     assert option_mark_per_share(0, 0, -1) == 0
 
 
+def test_same_day_round_trip_shows_if_held_on_the_leg_row():
+    """A 0DTE close is one calendar date. The legs column still shows
+    the If-held dollar, and a re-entry uses that trip's quantity."""
+    day = date(2026, 3, 2)
+    intrinsic = 2.0
+    contracts = 9
+    realized = 9 * (-100 + 50)
+    closing = 9 * 50
+    settlement = intrinsic * 100 * contracts
+    delta = closing - settlement
+    row = _row(
+        trade_symbol="SPXW  260302C06000000",
+        option_strike=6000.0,
+        option_expiry=day,
+        open_date=day,
+        close_date=day,
+        contracts=contracts,
+        realized_pnl=realized,
+        cost_to_close=0.0,
+        proceeds_from_close=float(closing),
+        intrinsic_at_expiry=intrinsic,
+        early_close_vs_expiry_delta=delta,
+        underlying_close_at_expiry=5990.0,
+    )
+    charts = build_held_charts(
+        pd.DataFrame([row]), _prices([(day, 5990.0)])
+    )
+    assert len(charts) == 1
+    assert charts[0]["pnl_if_held"] == pytest.approx(realized - delta)
+    assert "expiry" in [p["kind"] for p in charts[0]["points"]]
+    trips = [
+        {
+            "type": "option",
+            "tenant_id": "snaptrade:abc",
+            "trade_symbol": row["trade_symbol"],
+            "open_date": day.isoformat(),
+            "direction": "Bought",
+            "quantity": 1,
+            "premium_paid": 100,
+            "pnl": -50,
+        }
+        for _ in range(2)
+    ]
+    stamp_held_column(charts, trips)
+    # Paid $100, settlement $2 × 100 × 1 contract. Not the 9-lot dollar.
+    assert trips[0]["pnl_if_held"] == 100
+    assert trips[1]["pnl_if_held"] == 100
+    assert trips[0]["pnl_if_held"] != pytest.approx(charts[0]["pnl_if_held"])
+
+
 def test_open_and_ungraded_contracts_are_omitted():
     prices = _prices([
         (date(2025, 8, 12), 40.0),
