@@ -141,6 +141,9 @@ def test_chart_caption_describes_the_pin_and_keeps_the_chart_anchor():
     assert "ht-pnl-tip-x" in PAGE
     assert "htPnlTooltip.onClose = clearPin" in PAGE
     assert "function samePinSpot(" in PAGE
+    assert "(Date.now() - pinnedAt) > 1200" in PAGE
+    assert "chartEventPoint(evt, true)" in PAGE
+    assert "if (!peek) lastTouch = null" in PAGE
     assert "addEventListener('touchend'" in PAGE
     assert "canvas.width / dpr" in PAGE
     assert "ev.key !== 'Escape'" in PAGE

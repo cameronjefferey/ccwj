@@ -2839,6 +2839,10 @@
         }
         function samePinSpot(ev) {
             if (!pinSpot || pinSpotMoved || !pinnedIso) return false;
+            // Only the finger still coming down on that tap. A repeat
+            // about 0.8s later must not open the link the scroll moved
+            // under it. After this, a tap on the link is deliberate.
+            if ((Date.now() - pinnedAt) > 1200) return false;
             var src = eventClient(ev);
             if (!src || src.clientX == null) return false;
             var dx = src.clientX - pinSpot.x;
@@ -2947,7 +2951,7 @@
         // than a pixel apart, so that rounded position is closer to the
         // previous day. Use the finger, scaled into the same space as the
         // point centres, and keep the fraction.
-        function chartEventPoint(evt) {
+        function chartEventPoint(evt, peek) {
             var native = (evt && evt.native) || evt;
             if (!native || !pnlChart || !pnlChart.canvas) return null;
             var src = native;
@@ -2960,16 +2964,24 @@
             // and on a dense chart that floor is closer to the previous day.
             // Touch events have no useful offsetX; the finger's clientX does.
             var fromTouch = native.changedTouches && native.changedTouches.length;
+            var caps = native.sourceCapabilities;
+            var realMouse = !!(caps && caps.firesTouchEvents === false);
+            // A later mouse press must not inherit a touch that never
+            // became this click. The mouse events Chrome makes from the
+            // tap itself are still inside this window.
+            if (realMouse && lastTouch && (Date.now() - lastTouch.t) > 250) lastTouch = null;
             var cssX, cssY;
             // The click Chrome makes from a tap carries an integer offsetX.
             // On a phone the next day is less than a pixel away, so that
             // integer lands on the neighbour. The touchend before the click
-            // still has the finger's fractional clientX.
+            // still has the finger's fractional clientX. Hover runs first
+            // and must only look; clearing here used to leave the click
+            // with the rounded pixel.
             if (!fromTouch && lastTouch && (Date.now() - lastTouch.t) < 700
-                && lastTouch.x != null && native.target === pnlChart.canvas) {
+                && lastTouch.x != null && native.target === canvas) {
                 cssX = lastTouch.x - rect.left;
                 cssY = lastTouch.y - rect.top;
-                lastTouch = null;
+                if (!peek) lastTouch = null;
             } else if (!fromTouch && src.offsetX != null && isFinite(src.offsetX)) {
                 cssX = src.offsetX;
                 cssY = src.offsetY;
@@ -3158,7 +3170,7 @@
                 onHover: function (evt) {
                     var canvas = evt.native && evt.native.target;
                     if (!canvas || !canvas.style) return;
-                    var pos = chartEventPoint(evt);
+                    var pos = chartEventPoint(evt, true);
                     var area = pnlChart.chartArea;
                     var inside = pos && area && pos.x >= area.left && pos.x <= area.right
                         && pos.y >= area.top && pos.y <= area.bottom;
@@ -3373,15 +3385,31 @@
             var dy = ev.clientY - pinSpot.y;
             if (dx * dx + dy * dy > 24 * 24) pinSpotMoved = true;
         }, true);
+        function clientInPlot(ev) {
+            var src = eventClient(ev);
+            if (!src || !pnlChart || !pnlChart.canvas || !pnlChart.chartArea) return false;
+            if (src.clientX == null) return false;
+            var canvas = pnlChart.canvas;
+            var rect = canvas.getBoundingClientRect();
+            if (!rect.width || !rect.height) return false;
+            var area = pnlChart.chartArea;
+            var dpr = pnlChart.currentDevicePixelRatio || window.devicePixelRatio || 1;
+            var x = (src.clientX - rect.left) / rect.width * (canvas.width / dpr);
+            var y = (src.clientY - rect.top) / rect.height * (canvas.height / dpr);
+            // The click after a tap is an integer pixel. An edge dot's
+            // centre can fall a fraction outside the plot on that pixel.
+            return x >= area.left - 2 && x <= area.right + 2
+                && y >= area.top - 16 && y <= area.bottom + 8;
+        }
         // The card scroll moves a See link under the finger. A second
-        // tap there must not open it. A later tap, after the person
-        // moves or scrolls, still follows the link.
+        // tap there, within about a second, must not open it. The same
+        // spot on the axis gutter or the page padding dismisses too.
+        // A tap that is still on the plot is left to the chart, so a
+        // different day there is selected. After the second, or after
+        // the person moves or scrolls, a tap on the link still follows it.
         document.addEventListener('click', function (ev) {
             if (!samePinSpot(ev)) return;
-            var link = ev.target.closest && ev.target.closest('a');
-            var card = document.querySelector('.ht-pnl-tip.is-pinned');
-            var onCard = card && card.contains(ev.target);
-            if (!link && !onCard) return;
+            if (ev.target === pnlChart.canvas && clientInPlot(ev)) return;
             ev.preventDefault();
             ev.stopPropagation();
             clearPin();
