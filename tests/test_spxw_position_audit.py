@@ -9,8 +9,13 @@ from datetime import date
 import pytest
 from werkzeug.exceptions import NotFound
 
+from app.held_chart import expand_held_round_trips, stamp_held_column
 from app.outcome_units import group_vertical_spreads, split_option_lots
-from app.position_detail import _count_placed_fills, _resolve_win_loss
+from app.position_detail import (
+    _count_placed_fills,
+    _resolve_win_loss,
+    _split_trade_outcomes_for_held,
+)
 from app.position_story import build_position_story
 from app.symbol_sql import canonical_symbol
 
@@ -306,6 +311,54 @@ def test_same_day_reentry_pairs_in_a_stable_order_and_is_marked_estimated():
     assert [round(row["pnl"], 2) for row in second] == [50.0, 100.0]
     assert all(row.get("pairing_estimated") for row in first)
     assert round(sum(row["pnl"] for row in first), 2) == 150
+
+
+def test_position_flow_splits_round_trips_before_stamping_if_held():
+    symbol = "SPXW  260302C06000000"
+    fills = [
+        {"action": "option_buy_to_open", "trade_date": "2026-03-02",
+         "quantity": 1, "price": 2.0, "amount": -200, "description": "open-a"},
+        {"action": "option_sell_to_close", "trade_date": "2026-03-02",
+         "quantity": 1, "price": 4.0, "amount": 400, "description": "close-a"},
+        {"action": "option_buy_to_open", "trade_date": "2026-03-02",
+         "quantity": 1, "price": 3.0, "amount": -300, "description": "open-b"},
+        {"action": "option_sell_to_close", "trade_date": "2026-03-02",
+         "quantity": 1, "price": 2.5, "amount": 250, "description": "close-b"},
+    ]
+    parent = {
+        "type": "option",
+        "tenant_id": "t",
+        "direction": "Bought",
+        "trade_symbol": symbol,
+        "quantity": 2,
+        "pnl": 150,
+        "premium_paid": 500,
+        "premium_received": 0,
+        "open_date": "2026-03-02",
+        "close_date": "2026-03-02",
+        "close_type": "Closed",
+        "raw_trades": fills,
+    }
+    chart = {
+        "tenant_id": "t",
+        "trade_symbol": symbol,
+        "open_date": "2026-03-02",
+        "contracts": 2,
+        "direction": "Bought",
+        "expiry_price": 2.0,
+        "pnl_if_held": -100.0,
+        "difference": 250.0,
+        "dom_id": "held-parent",
+    }
+
+    outcomes = _split_trade_outcomes_for_held([parent])
+    assert len(outcomes) == 2
+    stamp_held_column([chart], outcomes)
+    cards = expand_held_round_trips([chart], outcomes)
+
+    assert [row["pnl_if_held"] for row in outcomes] == [0.0, -100.0]
+    assert [row["pnl_if_held"] for row in cards] == [0.0, -100.0]
+    assert len({row["held_id"] for row in outcomes}) == 2
 
 
 def test_uneven_spread_day_stays_one_result():
