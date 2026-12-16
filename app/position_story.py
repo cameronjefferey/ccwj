@@ -2981,9 +2981,12 @@ def _story_tiles(stats):
                 tone = "neg"
             else:
                 tone = "neutral"
-            # Closed standalone longs only. Strategies' Long Call and
-            # Long Put total also includes open marks and buys from
-            # before the fill tape, so the two dollars are not the same.
+            # The tile is the cash result of standalone longs the story
+            # closed. It can differ from Strategies' Long Call + Long Put
+            # because a long with no closing fill that settles at expiry
+            # by estimate is not on the fill tape, and because the
+            # story's wing detection is not the warehouse spread
+            # classification.
             if closed == stats["long_opens"]:
                 sub = (f"net across "
                        f"{_plural(stats['long_opens'], 'long-option purchase')}")

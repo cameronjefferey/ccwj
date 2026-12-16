@@ -637,3 +637,18 @@ def test_phone_chart_ticks_and_more_target():
     assert "min-height: 40px" in base
     assert "height: 40px" in base
     assert "min-height: 40px" in strip
+
+
+def test_tight_strike_bins_are_index_only_and_the_0dte_row_stays():
+    from pathlib import Path
+
+    sql = (
+        Path(__file__).resolve().parents[1]
+        / "dbt/models/marts/mart_option_win_matrix.sql"
+    ).read_text()
+    assert "when dte_at_open = 0 then '0DTE'" in sql
+    assert "dte_at_open = 0\n              or underlying_symbol" not in sql
+    assert "dte_at_open = 0 or" not in sql
+    # Equities, including a same-day trade, stay on the wide header.
+    wide = sql.split("else '>+1%'")[-1]
+    assert "ATM ±2%" in wide

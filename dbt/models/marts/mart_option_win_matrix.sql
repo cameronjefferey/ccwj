@@ -82,13 +82,14 @@ bucketed as (
         end as dte_order,
 
         -- Strike distance as signed % of underlying at open.
-        -- Index underlyings and 0DTE use tight bins: ±2% of SPX is
-        -- more than a hundred points, so every scalp landed in one cell.
-        -- Equity options held more than a day keep the wider bins.
+        -- Index underlyings use tight bins: ±2% of SPX is more than a
+        -- hundred points, so every scalp landed in one cell. Equities
+        -- always use the wider bins, including one 0DTE trade, so a
+        -- stock page does not mix two header sets. The 0DTE row above
+        -- stays for every underlying.
         case
             when underlying_price_at_open is null or underlying_price_at_open <= 0 then '—'
-            when dte_at_open = 0
-              or underlying_symbol in (
+            when underlying_symbol in (
                     'SPX', 'SPXW', 'XSP', 'NDX', 'NDXP', 'RUT', 'RUTW',
                     'VIX', 'DJX', 'OEX', 'XEO', 'RVX'
               )
@@ -112,8 +113,7 @@ bucketed as (
 
         case
             when underlying_price_at_open is null or underlying_price_at_open <= 0 then 7
-            when dte_at_open = 0
-              or underlying_symbol in (
+            when underlying_symbol in (
                     'SPX', 'SPXW', 'XSP', 'NDX', 'NDXP', 'RUT', 'RUTW',
                     'VIX', 'DJX', 'OEX', 'XEO', 'RVX'
               )

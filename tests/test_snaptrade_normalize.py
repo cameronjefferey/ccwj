@@ -1030,6 +1030,7 @@ def test_share_transfer_in_stays_off_the_tape_and_opening_cost_uses_broker_basis
     ).read_text()
     assert "broker_cost_basis" in sql
     assert "-n.opening_qty * safe_divide(n.current_cost_basis, n.current_qty)" in sql
+    assert "order by trade_date, action, quantity, amount" in sql
     opening_qty, current_qty, current_cost_basis = 10, 10, 500
     assert -opening_qty * (current_cost_basis / current_qty) == -500
 

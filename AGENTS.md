@@ -582,9 +582,10 @@ What's working:
   equity session_id. Old session_id-based filter spilled equity into
   the wrong leg's tables.
 - Cumulative P&L chart with equity, options, dividends, total lines + stock price overlay
-- Win/Loss Matrix (DTE vs Strike Distance) per strategy. 0DTE and
-  index underlyings use tighter moneyness bins and a 0DTE row; equity
-  options held more than a day keep the wider bins. The matrix starts
+- Win/Loss Matrix (DTE vs Strike Distance) per strategy. Index
+  underlyings use tighter moneyness bins. Equities always use the
+  wider bins, including one 0DTE trade, so a stock page does not mix
+  two header sets. The 0DTE DTE row stays. The matrix starts
   closed. The headline win rate is the Positions list count from
   `positions_summary`: a vertical is one result when each short pairs
   with a mutually nearest long, and an uneven or ambiguous day is one
