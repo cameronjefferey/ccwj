@@ -278,6 +278,48 @@ def test_credit_spread_kept_uses_the_net_credit():
     assert debit[0]["return_pct"] == -8.0
 
 
+def test_display_spreads_require_mutually_nearest_legs():
+    """The UI must not greedily consume a long preferred by another short."""
+    base = {
+        "type": "option",
+        "strategy": "Call Spread",
+        "quantity": 10,
+        "open_date": "2026-11-25",
+        "close_date": "2026-11-25",
+        "close_type": "Closed",
+        "premium_paid": 0,
+        "premium_received": 0,
+        "raw_trades": [],
+        "tenant_id": "t",
+        "account": "A",
+    }
+    rows = [
+        {**base, "direction": "Sold",
+         "trade_symbol": "SPXW  261125C07740000", "pnl": 100,
+         "premium_received": 500},
+        {**base, "direction": "Bought",
+         "trade_symbol": "SPXW  261125C07745000", "pnl": -10,
+         "premium_paid": 100},
+        {**base, "direction": "Sold",
+         "trade_symbol": "SPXW  261125C07748000", "pnl": 200,
+         "premium_received": 500},
+        {**base, "direction": "Bought",
+         "trade_symbol": "SPXW  261125C07755000", "pnl": -20,
+         "premium_paid": 100},
+    ]
+
+    grouped = group_vertical_spreads(list(reversed(rows)))
+    verticals = [row for row in grouped if row.get("vertical")]
+    assert len(verticals) == 1
+    assert {
+        leg["trade_symbol"] for leg in verticals[0]["legs"]
+    } == {
+        "SPXW  261125C07745000",
+        "SPXW  261125C07748000",
+    }
+    assert sum(not row.get("vertical") for row in grouped) == 2
+
+
 def test_same_day_reentry_pairs_in_a_stable_order_and_is_marked_estimated():
     symbol = "SPXW  260302C06000000"
     fills_a = [
