@@ -31,6 +31,21 @@ _OPT_MINUS = frozenset({"option_sell_to_open", "option_sell_to_close"})
 _EQ_PLUS = frozenset({"equity_buy", "dividend_reinvest"})
 _EQ_SELL = frozenset({"equity_sell"})
 _EQ_SHORT = frozenset({"equity_sell_short"})
+# Opens before closes when two fills share a date and a row id. Same-day
+# sells are ordered by size separately so a large sell cannot drop a smaller one.
+_ACTION_RANK = {
+    "equity_buy": 0,
+    "dividend_reinvest": 1,
+    "option_buy_to_open": 0,
+    "option_sell_to_open": 0,
+    "equity_sell": 2,
+    "equity_sell_short": 3,
+    "option_buy_to_close": 2,
+    "option_sell_to_close": 2,
+    "option_expired": 3,
+    "option_assigned": 3,
+    "option_exercised": 3,
+}
 
 
 def parse_chart_focus(args):
@@ -79,21 +94,23 @@ def series_change(dates, totals, iso):
     return current - previous
 
 
-def classify_chart_book(fills, label_map=None, splits=None):
+def classify_chart_book(fills, label_map=None, splits=None, held=None):
     """Group normalized fills into day-trades and multi-day trades.
 
     ``fills`` are the story engine's normalized rows (``occ``,
     ``same_day_expiry``, ``state_key``). ``label_map`` is the same
     ``{tenant_id: nickname}`` map the review uses. ``splits`` is
     ``[(date, ratio)]`` from the same split events the review applies
-    to running shares (a 3-for-1 is ``3.0``), applied before that day's
-    fills. Returns a :class:`ChartBook`.
+    to     running shares (a 3-for-1 is ``3.0``), applied before that day's
+    fills. ``held`` maps ``state_key`` to shares still on the broker
+    snapshot. ``None`` means the snapshot was not loaded. An empty map
+    means nothing is held. Returns a :class:`ChartBook`.
     """
     book = ChartBook()
     rows = [f for f in (fills or []) if isinstance(f, dict) and f.get("date")]
     if not rows:
         return book
-    rows.sort(key=lambda f: (f["date"], f.get("uid") or 0))
+    rows.sort(key=_fill_sort_key)
     multi = len({f.get("state_key") or "" for f in rows if f.get("state_key")}) > 1
     label_map = label_map or {}
 
@@ -122,7 +139,8 @@ def classify_chart_book(fills, label_map=None, splits=None):
             for state in eq_state.values():
                 if abs(state["shares"]) > _EPS:
                     state["shares"] *= factor
-        for fill in by_day.get(day, []):
+                    _note_peak(state)
+        for fill in _small_sells_first(by_day.get(day, [])):
             action = fill.get("action") or ""
             tenant = fill.get("state_key") or ""
             if fill.get("is_option"):
@@ -145,6 +163,8 @@ def classify_chart_book(fills, label_map=None, splits=None):
                 flow["buy"] += qty
             elif action in _EQ_SELL or action in _EQ_SHORT:
                 flow["sell"] += qty
+
+    _close_split_dust(eq_state, held)
 
     for ep in episodes:
         if _reinvest_only(ep):
@@ -215,6 +235,97 @@ def attach_chart_links(markers, book):
         marker["trades"] = info["trades"]
 
 
+def _fill_sort_key(fill):
+    """Date, then original row order, then action and size.
+
+    The trades query orders by date only, so two sells on one day arrive
+    in whatever order the warehouse returned. Same-day sells are reordered
+    again in :func:`_small_sells_first`; this key only makes the rest stable.
+    """
+    action = fill.get("action") or ""
+    return (
+        fill["date"],
+        fill.get("uid") if fill.get("uid") is not None else 0,
+        _ACTION_RANK.get(action, 9),
+        abs(float(fill.get("quantity") or 0)),
+        float(fill.get("amount") or 0),
+        fill.get("trade_symbol") or "",
+    )
+
+
+def _small_sells_first(fills):
+    """Within one day, apply a small sell before a larger one.
+
+    A sell bigger than the shares still held closes the lot and drops
+    every later sell. Those later sells belong to the same close when
+    they sit next to it, with no buy between them. Buys stay where they
+    are, so an unexplained sale does not move onto a later purchase.
+    """
+    out = []
+    group = []
+
+    def flush():
+        group.sort(key=lambda fill: (
+            abs(float(fill.get("quantity") or 0)),
+            fill.get("uid") if fill.get("uid") is not None else 0,
+            float(fill.get("amount") or 0),
+        ))
+        out.extend(group)
+        group.clear()
+
+    for fill in fills:
+        action = fill.get("action") or ""
+        if not fill.get("is_option") and action in _EQ_SELL | _EQ_SHORT:
+            group.append(fill)
+            continue
+        flush()
+        out.append(fill)
+    flush()
+    return out
+
+
+def _note_peak(state):
+    ep = state.get("ep")
+    if ep is None:
+        return
+    ep["peak"] = max(float(ep.get("peak") or 0), abs(state["shares"]))
+
+
+def _close_split_dust(eq_state, held):
+    """A fractional share left by split rounding is not an open lot.
+
+    ``100.8926 × 3`` is ``302.68``. The broker can post the sale as a
+    whole-share count and leave a fraction under one share in the running
+    count, so the trade stays ``–open`` after the warehouse session has
+    closed. When that leftover is under one share, or under one percent
+    of the lot, and the snapshot holds nothing, the last sale closed it.
+    """
+    if held is None:
+        return
+    for key, state in eq_state.items():
+        ep = state.get("ep")
+        if ep is None or ep.get("close") is not None:
+            continue
+        left = abs(state["shares"])
+        if left <= _EPS:
+            continue
+        peak = max(float(ep.get("peak") or 0), left)
+        if not (left < 1.0 or left < 0.01 * peak):
+            continue
+        try:
+            still = abs(float(held.get(key, 0) or 0))
+        except (TypeError, ValueError):
+            continue
+        if still >= 0.01:
+            continue
+        sells = [f for f in ep.get("fills") or [] if (f.get("action") in _EQ_SELL)]
+        if not sells:
+            continue
+        ep["close"] = sells[-1]["date"]
+        state["shares"] = 0.0
+        state["ep"] = None
+
+
 def _reinvest_only(ep):
     """A lot that was never bought or sold is not a trade button."""
     fills = (ep or {}).get("fills") or []
@@ -240,6 +351,20 @@ def _apply_shares(state, fill, episodes, day_only, label_map):
         return
     if action == "equity_sell" and before > _EPS and before - qty < -_EPS:
         ep = state["ep"]
+        gap = qty - before
+        # A drip lot of a few shares closed by a sale of hundreds is not
+        # that lot. The sale belongs to shares that are not in this tape
+        # (an opening balance). Attaching it invents a trade the warehouse
+        # session does not have. The drips stay off the buttons.
+        if (
+            ep is not None
+            and _reinvest_only(ep)
+            and gap >= 1.0
+        ):
+            state["shares"] = 0.0
+            state["ep"] = None
+            day_only.add(fill["date"])
+            return
         if ep is not None:
             ep["fills"].append(fill)
             ep["close"] = fill["date"]
@@ -269,6 +394,7 @@ def _apply_shares(state, fill, episodes, day_only, label_map):
         return
     ep["fills"].append(fill)
     state["shares"] = after
+    _note_peak(state)
     if abs(state["shares"]) <= _EPS:
         state["shares"] = 0.0
         ep["close"] = fill["date"]

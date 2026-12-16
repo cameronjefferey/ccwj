@@ -186,6 +186,74 @@ def test_a_split_keeps_the_later_sale_on_the_same_lot():
     assert book.by_date["2026-04-01"]["day"] is False
 
 
+def test_split_rounding_leftover_closes_when_nothing_is_held():
+    """101.261666 × 3 = 303.785. A 303-share sale leaves ~0.785."""
+    fills = _normalize_fills(_trades([
+        (date(2026, 7, 26), "equity_buy", "Equity", "SCHD", 101.261666, 20.0, -2025.23),
+        (date(2026, 9, 1), "equity_sell", "Equity", "SCHD", 303, 25.0, 7575.0),
+    ]))
+    closed = classify_chart_book(
+        fills, splits=[(date(2026, 8, 1), 3.0)], held={"Schwab": 0},
+    )
+    trade = closed.get(closed.by_date["2026-07-26"]["trades"][0]["id"])
+    assert trade["close_date"] == date(2026, 9, 1)
+    assert "open" not in trade["label"]
+    assert sum(f["amount"] for f in trade["fills"]) == -2025.23 + 7575.0
+    still = classify_chart_book(
+        fills, splits=[(date(2026, 8, 1), 3.0)], held={"Schwab": 0.785},
+    )
+    open_trade = still.get(still.by_date["2026-07-26"]["trades"][0]["id"])
+    assert open_trade["close_date"] is None
+    assert "open" in open_trade["label"]
+
+
+def test_a_large_same_day_sell_does_not_drop_the_smaller_one():
+    book = _book([
+        (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 100, 10.0, -1000.0),
+        (date(2026, 5, 8), "equity_sell", "Equity", "QQQ", 120, 12.0, 1440.0),
+        (date(2026, 5, 8), "equity_sell", "Equity", "QQQ", 30, 12.0, 360.0),
+    ])
+    trade = book.get(book.by_date["2026-05-01"]["trades"][0]["id"])
+    assert trade["close_date"] == date(2026, 5, 8)
+    assert sorted(
+        f["quantity"] for f in trade["fills"] if f["action"] == "equity_sell"
+    ) == [30.0, 120.0]
+    assert sum(f["amount"] for f in trade["fills"]) == -1000.0 + 1440.0 + 360.0
+
+
+def test_sell_order_does_not_attach_an_earlier_sale_to_a_later_buy():
+    book = _book([
+        (date(2026, 5, 8), "equity_sell", "Equity", "QQQ", 50, 12.0, 600.0),
+        (date(2026, 5, 8), "equity_buy", "Equity", "QQQ", 10, 10.0, -100.0),
+    ])
+    assert book.by_date["2026-05-08"]["day"] is True
+    trades = book.by_date["2026-05-08"]["trades"]
+    assert len(trades) == 1
+    fills = book.get(trades[0]["id"])["fills"]
+    assert [f["action"] for f in fills] == ["equity_buy"]
+
+
+def test_a_drip_lot_does_not_absorb_a_much_larger_sale():
+    book = _book([
+        (date(2026, 3, 1), "dividend_reinvest", "Equity", "IHI", 1.2, 50.0, -60.0),
+        (date(2026, 4, 1), "dividend_reinvest", "Equity", "IHI", 2.2, 50.0, -110.0),
+        (date(2026, 5, 1), "equity_sell", "Equity", "IHI", 343.8, 60.0, 20628.0),
+    ])
+    assert book.trades == {}
+    assert book.by_date["2026-05-01"]["day"] is True
+    assert book.by_date["2026-05-01"]["trades"] == []
+
+
+def test_selling_the_reinvested_shares_is_still_a_trade():
+    book = _book([
+        (date(2026, 3, 1), "dividend_reinvest", "Equity", "QQQ", 3.4, 50.0, -170.0),
+        (date(2026, 5, 1), "equity_sell", "Equity", "QQQ", 3.5, 55.0, 192.5),
+    ])
+    shown = book.by_date["2026-05-01"]["trades"]
+    assert len(shown) == 1
+    assert book.get(shown[0]["id"])["close_date"] == date(2026, 5, 1)
+
+
 def test_reinvestment_only_is_not_a_trade_button():
     book = _book([
         (date(2026, 5, 1), "dividend_reinvest", "Equity", "QQQ", 2, 11.0, -22.0),

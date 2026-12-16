@@ -312,6 +312,14 @@
         gap: .35rem .85rem;
         margin-top: .45rem;
     }
+    /* The phone feedback button sits on the left and covers the first
+       legend word ("Trade days") when a tall card pins the legend to
+       the bottom of the screen. */
+    @media (max-width: 991.98px) {
+        body:has(.ht-pnl-tip.is-pinned) .pnl-html-legend {
+            padding-left: 4rem;
+        }
+    }
     .pnl-legend-item {
         display: inline-flex;
         align-items: center;
@@ -2726,6 +2734,27 @@
             }];
             pnlChart.update();
         }
+        function stickyCover() {
+            // Navbar plus the symbol tab strip, at the height they occupy
+            // once stuck. Measuring only what is stuck right now misses the
+            // strip: the scroll that reveals the band is what sticks it,
+            // and the selected point then sits behind the tabs.
+            var cover = 0;
+            var nodes = document.querySelectorAll(".navbar, .sym-tabstrip");
+            for (var i = 0; i < nodes.length; i++) {
+                var el = nodes[i];
+                var style = window.getComputedStyle(el);
+                if (style.display === "none" || style.visibility === "hidden") continue;
+                if (style.position !== "sticky" && style.position !== "fixed") continue;
+                var box = el.getBoundingClientRect();
+                if (box.height < 1) continue;
+                var offset = parseFloat(style.top);
+                if (!isFinite(offset)) offset = 0;
+                var stuckBottom = offset + box.height;
+                if (stuckBottom > cover) cover = stuckBottom;
+            }
+            return cover > 1 ? cover : 64;
+        }
         function revealPin(pointY) {
             var slot = document.getElementById('pnl-pin-slot');
             var canvas = pnlChart && pnlChart.canvas;
@@ -2742,12 +2771,17 @@
                     floor = fabBox.top - 8;
                 }
             }
-            var overflow = band.bottom - floor;
-            if (overflow <= 0) return;
             var pointTop = plot.top + (pointY || 0);
-            var maxScroll = Math.max(0, pointTop - 64);
-            var delta = Math.min(overflow, maxScroll);
-            if (delta > 1) window.scrollBy({ top: delta, behavior: 'smooth' });
+            var minTop = stickyCover() + 8;
+            // Negative when the point is already behind the bars (a
+            // scroll-into-view can park the peak under the tab strip).
+            var adjust = pointTop < minTop ? pointTop - minTop : 0;
+            var overflow = (band.bottom + adjust) - floor;
+            if (overflow > 0) {
+                var room = Math.max(0, pointTop + adjust - minTop);
+                adjust += Math.min(overflow, room);
+            }
+            if (Math.abs(adjust) > 1) window.scrollBy({ top: adjust, behavior: 'smooth' });
         }
         function clearSelected() {
             if (selectionIndex == null || !pnlChart) return;

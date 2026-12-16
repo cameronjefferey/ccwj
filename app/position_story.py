@@ -2459,6 +2459,7 @@ def build_position_story(
     seed_trades_df=None,
     exit_notes=None,
     label_map=None,
+    held=None,
 ):
     """Return ``(story_items, story_markers)``.
 
@@ -2696,7 +2697,9 @@ def build_position_story(
     layout_story_items(story_items, account_labels)
     attach_chart_links(
         story_markers,
-        classify_chart_book(fills, label_map=label_map, splits=split_events),
+        classify_chart_book(
+            fills, label_map=label_map, splits=split_events, held=held,
+        ),
     )
     _mask_story_account_labels(story_items, story_markers, stats, label_tenants)
     _apply_closed_contract_tiles(stats, fills)

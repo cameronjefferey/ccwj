@@ -2652,6 +2652,31 @@ def _mask_focus_account(trade):
         return acct
 
 
+def _equity_held_by_key(current_df):
+    """Shares still on the snapshot, keyed like chart trade state.
+
+    An empty frame means the snapshot was loaded and nothing is held.
+    Callers that have not loaded it should pass ``held=None`` instead.
+    """
+    held = {}
+    if current_df is None or getattr(current_df, "empty", True):
+        return held
+    frame = current_df
+    if "instrument_type" in frame.columns:
+        frame = frame[frame["instrument_type"].astype(str) == "Equity"]
+    for _, row in frame.iterrows():
+        tenant = str(row.get("tenant_id") or "").strip()
+        if tenant.lower() == "nan":
+            tenant = ""
+        key = tenant or str(row.get("account") or "")
+        try:
+            qty = float(row.get("quantity") or 0)
+        except (TypeError, ValueError):
+            qty = 0.0
+        held[key] = held.get(key, 0.0) + qty
+    return held
+
+
 def _render_position_focus(
     symbol,
     focus,
@@ -2661,6 +2686,7 @@ def _render_position_focus(
     unavailable=False,
     label_map=None,
     splits_df=None,
+    held=None,
 ):
     """One day, or one trade, with a link back to the chart.
 
@@ -2707,6 +2733,7 @@ def _render_position_focus(
         _normalize_fills(trades_df),
         label_map=label_map,
         splits=_normalize_splits(splits_df),
+        held=held,
     )
     if kind == "day":
         day = focus["day"]
@@ -4356,6 +4383,7 @@ def position_detail(symbol):
                 seed_trades_df=story_seed_trades,
                 exit_notes=_exit_notes,
                 label_map=_tenant_label_map,
+                held=_equity_held_by_key(covered_call_current),
             )
             attach_realized_pnl(
                 story_days,
@@ -4517,6 +4545,7 @@ def position_detail(symbol):
             trades_df=trades_df,
             label_map=_tenant_label_map,
             splits_df=splits_df,
+            held=_equity_held_by_key(covered_call_current),
         )
     _show_all = request.args.get("show") == "all"
     trade_outcomes, legs_hidden = _limited_rows(

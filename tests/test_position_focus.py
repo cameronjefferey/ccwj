@@ -134,6 +134,9 @@ def test_chart_caption_describes_the_pin_and_keeps_the_chart_anchor():
     caption = PAGE.find("Tap a point to pin")
     assert 0 < slot < legend < caption
     assert "display: false" in PAGE
+    assert "function stickyCover()" in PAGE
+    assert "var minTop = stickyCover() + 8" in PAGE
+    assert "padding-left: 4rem" in PAGE
     focus = (ROOT / "app/templates/position_focus.html").read_text()
     assert "body:has(.focus-page) .ht-feedback-fab { display: none; }" in focus
     assert "var TRADE_CAP = 3" in PAGE
