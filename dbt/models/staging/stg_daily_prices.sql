@@ -33,7 +33,12 @@ select
     trim(symbol)                       as symbol,
     cast(date as date)                 as date,
     cast(close_price as float64)       as close_price,
-    coalesce(cast(dividend as float64), 0) as dividend
+    coalesce(cast(dividend as float64), 0) as dividend,
+    {% if 'close_is_final' in src_cols -%}
+    cast(close_is_final as bool)       as close_is_final
+    {%- else -%}
+    cast(null as bool)                 as close_is_final
+    {%- endif %}
 from {{ source('external', 'daily_position_performance') }}
 where date is not null
   and symbol is not null

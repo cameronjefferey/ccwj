@@ -1467,8 +1467,14 @@ def _build_option_matrices(matrix_df, symbol):
 
     # Canonical label ordering (mirrors the dbt bucket labels). Columns read
     # left-to-right ITM -> OTM; the em-dash "unknown" column is appended last.
-    PCT_ORDER = ["<-10%", "-10 to -5%", "-5 to -2%", "ATM ±2%", "+2 to +5%", "+5 to +10%", ">+10%"]
-    DTE_ORDER = ["0–7", "8–14", "15–30", "31–60", "61+"]
+    PCT_ORDER = [
+        "<-1%", "-1 to -0.5%", "-0.5 to -0.15%", "ATM ±0.15%",
+        "+0.15 to +0.5%", "+0.5 to +1%", ">+1%",
+        "<-10%", "-10 to -5%", "-5 to -2%", "ATM ±2%",
+        "+2 to +5%", "+5 to +10%", ">+10%",
+    ]
+    # 0–7 stays so a mart built before the 0DTE split still renders.
+    DTE_ORDER = ["0DTE", "0–7", "1–7", "8–14", "15–30", "31–60", "61+"]
 
     matrices = []
     for strategy, grp in df.groupby("strategy"):
@@ -1998,7 +2004,7 @@ def _cumulative_pnl_from_leg_closes(closed_legs_pre_leg, closed_equity_pre_leg):
 CHART_DATA_QUERY = """
     SELECT *
     FROM `ccwj-dbt.analytics.mart_daily_pnl`
-    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM(@symbol))
       {tenant_filter}
     ORDER BY date
 """

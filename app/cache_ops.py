@@ -462,12 +462,15 @@ def _warm_one_scope(client, uid, tenant_ids, *, heavy=True, owned_ids=None):
     if heavy:
         _bq_parallel(client, story_query_batch(tenant_ids))
         owned = tenant_ids if owned_ids is None else owned_ids
+        from app.symbol_sql import canonical_symbol
         for sym in symbols:
+            canon = canonical_symbol(sym)
+            if not canon:
+                continue
             try:
                 _bq_parallel(
                     client,
-                    position_detail_query_batch(
-                        str(sym).replace("'", "''"), tenant_ids, owned),
+                    position_detail_query_batch(canon, tenant_ids, owned),
                 )
             except Exception as exc:
                 _log.warning(

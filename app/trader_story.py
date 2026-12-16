@@ -223,15 +223,35 @@ _STYLE_DESC = {
 }
 
 
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _sum_stats(book):
+    """Add numeric fingerprint fields across symbols.
+
+    A key present on only some symbols (``income_net``) counts as 0 on
+    the others. Non-numeric fields stay on the first symbol that has them.
+    """
     totals = None
     for entry in book.values():
-        s = entry["stats"]
+        stats = entry["stats"]
         if totals is None:
-            totals = {k: v for k, v in s.items()}
-        else:
-            for k, v in s.items():
-                totals[k] += v
+            totals = {k: v for k, v in stats.items()}
+            continue
+        for key, value in stats.items():
+            if key not in totals:
+                totals[key] = 0 if _is_number(value) else value
+                if _is_number(value):
+                    totals[key] += value
+                continue
+            if _is_number(value) and _is_number(totals.get(key)):
+                totals[key] += value
+            elif not _is_number(value):
+                try:
+                    totals[key] += value
+                except TypeError:
+                    totals[key] = value
     return totals or {}
 
 

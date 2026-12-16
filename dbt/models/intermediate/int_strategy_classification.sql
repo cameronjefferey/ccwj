@@ -235,7 +235,75 @@ equity_from_assignment as (
 
 ---------------------------------------------------------------------
 -- 3. Detect spread pairs (bought + sold, same underlying / expiry / type)
+--
+-- Same-day expiry pairs are computed first. BigQuery CTEs cannot see a
+-- later name, and spread_legs unions those matched symbols in.
 ---------------------------------------------------------------------
+same_day_vertical_pairs as (
+    select
+        s.tenant_id,
+        s.account,
+        s.user_id,
+        s.trade_symbol as short_symbol,
+        l.trade_symbol as long_symbol,
+        abs(s.option_strike - l.option_strike) as dist,
+        -- Credit spread: the long sits above a short call, or below a
+        -- short put. That breaks a distance tie between two neighbors
+        -- (7740/7745 and 7750/7755) instead of the trade-symbol order.
+        case
+            when upper(left(s.option_type, 1)) = 'P'
+                then if(l.option_strike < s.option_strike, 0, 1)
+            else if(l.option_strike > s.option_strike, 0, 1)
+        end as wing_penalty,
+        case
+            when abs(
+                greatest(coalesce(s.contracts_sold_to_open, 0), coalesce(s.contracts_bought_to_open, 0))
+                - greatest(coalesce(l.contracts_sold_to_open, 0), coalesce(l.contracts_bought_to_open, 0))
+            ) < 0.01 then 0
+            else 1
+        end as qty_gap
+    from option_contracts s
+    join option_contracts l
+        on s.account = l.account
+        and (s.user_id is not distinct from l.user_id)
+        and (s.tenant_id is not distinct from l.tenant_id)
+        and s.underlying_symbol = l.underlying_symbol
+        and s.option_expiry = l.option_expiry
+        and s.option_type = l.option_type
+        and s.option_strike != l.option_strike
+        and s.direction = 'Sold'
+        and l.direction = 'Bought'
+        and s.open_date = s.option_expiry
+        and l.open_date = l.option_expiry
+),
+
+same_day_ranked as (
+    select
+        *,
+        row_number() over (
+            partition by tenant_id, account, user_id, short_symbol
+            order by dist, wing_penalty, qty_gap, long_symbol
+        ) as rn_short,
+        row_number() over (
+            partition by tenant_id, account, user_id, long_symbol
+            order by dist, wing_penalty, qty_gap, short_symbol
+        ) as rn_long
+    from same_day_vertical_pairs
+),
+
+-- 0DTE, date-only fills. Distance, then the credit-spread wing, then
+-- the same contract count. A short that has any same-day long of this
+-- type stays a spread leg (one 30-lot long can cover two shorts).
+-- Only a long that is not a short's match drops to Long Call / Long Put.
+same_day_spread_legs as (
+    select tenant_id, account, user_id, short_symbol as trade_symbol
+    from same_day_vertical_pairs
+    union distinct
+    select tenant_id, account, user_id, long_symbol as trade_symbol
+    from same_day_ranked
+    where rn_short = 1 and rn_long = 1
+),
+
 spread_legs as (
     -- All trade_symbols that are part of a spread.
     -- Self-join keyed on (account, user_id) so two users with the same
@@ -266,6 +334,13 @@ spread_legs as (
             or (a.open_date <= coalesce(b.close_date, current_date())
                 and b.open_date <= coalesce(a.close_date, current_date()))
         )
+        -- Same-day expiry with date-only fills is paired below: only the
+        -- long that mutually matches a short. Extra longs that day are
+        -- not spreads.
+        and not (
+            a.open_date = a.option_expiry
+            and b.open_date = b.option_expiry
+        )
 
     union distinct
 
@@ -285,6 +360,15 @@ spread_legs as (
             or (a.open_date <= coalesce(b.close_date, current_date())
                 and b.open_date <= coalesce(a.close_date, current_date()))
         )
+        and not (
+            a.open_date = a.option_expiry
+            and b.open_date = b.option_expiry
+        )
+
+    union distinct
+
+    select tenant_id, account, user_id, trade_symbol
+    from same_day_spread_legs
 ),
 
 ---------------------------------------------------------------------
@@ -484,6 +568,15 @@ straddle_legs as (
             and a.direction         = b.direction
             and a.option_type      != b.option_type
             and abs(date_diff(a.open_date, b.open_date, day)) <= 3
+            -- Same-day expiry buys are separate scalps. Date-only fills
+            -- cannot show that a call buy and a put buy were one
+            -- structure. Longer-dated strangles (open before expiry)
+            -- and short strangles stay paired.
+            and not (
+                a.direction = 'Bought'
+                and a.open_date = a.option_expiry
+                and b.open_date = b.option_expiry
+            )
     )
     where rn = 1
 ),

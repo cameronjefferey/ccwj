@@ -843,6 +843,27 @@
             display: inline-flex; align-items: center; gap: .45rem;
         }
         .navbar .ht-search-btn:hover { color: #fff; background: rgba(255,255,255,.14); }
+        @media (max-width: 640px) {
+            .navbar .ht-search-btn {
+                min-width: 40px;
+                min-height: 40px;
+                justify-content: center;
+            }
+            button.ht-term-btn,
+            a.ht-term-btn {
+                position: relative;
+            }
+            button.ht-term-btn::before,
+            a.ht-term-btn::before {
+                content: "";
+                position: absolute;
+                left: 50%;
+                top: 50%;
+                width: 40px;
+                height: 40px;
+                transform: translate(-50%, -50%);
+            }
+        }
         .navbar .ht-search-btn kbd {
             background: rgba(255,255,255,.15); border-radius: 4px;
             font-size: .68rem; padding: .05rem .3rem;

@@ -104,6 +104,10 @@ candidates as (
         and o.new_expiry != c.old_expiry
         -- Tight window: same day or next business day
         and date_diff(o.new_open_date, c.old_close_date, day) between 0 and 1
+        -- A same-day expiry closed today and tomorrow's 0DTE opened
+        -- the next session are two scalps, not a roll.
+        and c.old_open_date is distinct from c.old_expiry
+        and o.new_open_date is distinct from o.new_expiry
 )
 
 select

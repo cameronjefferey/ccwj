@@ -417,7 +417,7 @@ def test_overview_graded_verdicts_include_every_past_expiry():
     assert [v["symbol"] for v in landed] == ["BE", "SOFI"]
     be = next(v for v in landed if v["symbol"] == "BE")
     assert be["closed_label"] == "Paid $180 to close"
-    assert be["worth_label"] == "Worth $1,000 at expiry"
+    assert be["worth_label"] == "Would have cost $1,000 at expiry"
     assert be["outcome_label"] == "Saved $820"
     assert be["landed_label"].endswith(", 2025")
     assert "2026" not in next(v for v in landed if v["symbol"] == "SOFI")["landed_label"]
@@ -429,6 +429,14 @@ def test_overview_graded_verdicts_include_every_past_expiry():
     assert pending["items"][0]["symbol"] == "LITE"
     assert pending["items"][0]["short_label"] == "$1100 call"
     assert "2026" not in pending["items"][0]["expiry_label"]
+
+
+def test_worth_phrase_names_a_liability_as_a_cost():
+    from app.execution_quality import _worth_phrase
+
+    assert _worth_phrase(-7810) == "Would have cost $7,810 at expiry"
+    assert _worth_phrase(1000) == "Worth $1,000 at expiry"
+    assert _worth_phrase(0) == "Worth $0 at expiry"
 
 
 def test_overview_normalizes_legacy_share_quantity_before_the_facts():
@@ -517,10 +525,10 @@ def test_graded_spread_is_one_verdict_with_net_cash():
     assert vicr["structure"] == "Put Spread"
     assert vicr["label"] == "$190 / $210 put spread"
     assert vicr["delta"] == 1200.0
-    # Paid 400, received 100 → paid $300 net. Short intrinsic 2000,
-    # long intrinsic 500 → the spread was worth $1,500 at expiry.
+    # Paid 400, received 100 → paid $300 net. Short owes 2000,
+    # long receives 500 → holding would have cost $1,500.
     assert vicr["closed_label"] == "Paid $300 to close"
-    assert vicr["worth_label"] == "Worth $1,500 at expiry"
+    assert vicr["worth_label"] == "Would have cost $1,500 at expiry"
     assert vicr["outcome_label"] == "Saved $1,200"
     assert vicr["landed_label"].endswith(", 2025")
     assert total["n"] == 1
@@ -597,7 +605,7 @@ def test_execution_card_renders_the_graded_list_and_hides_when_empty():
     waiting = html.index("Waiting on expiry")
     assert paid < total_at < waiting
     assert "Paid $180 to close" in html
-    assert "Worth $1,000 at expiry" in html
+    assert "Would have cost $1,000 at expiry" in html
     assert "Saved $820" in html
     assert "Closing early saved $775 across 2 verdicts" in html
     assert ", 2025" in html
@@ -735,6 +743,115 @@ def test_verdicts_pending_counts_a_spread_as_one():
     assert out["next_short_label"] == "$1100 call"
     vicr = [i for i in out["items"] if i["symbol"] == "VICR"][0]
     assert vicr["short_label"] == "$190 / $210 put spread"
+
+
+def test_biggest_swings_score_a_spread_once():
+    day = date(2026, 11, 25)
+    rows = [
+        _row(symbol="SPXW", trade_symbol="SHORT", option_type="C",
+             option_strike=7045.0, direction="Sold",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=219794.0, strategy="Call Spread"),
+        _row(symbol="SPXW", trade_symbol="WING", option_type="C",
+             option_strike=7050.0, direction="Bought",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=-215980.0, strategy="Call Spread"),
+        _row(symbol="SPXW", trade_symbol="OTHER", option_type="C",
+             option_strike=7100.0, direction="Bought",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=4000.0, strategy="Long Call"),
+    ]
+    out = summarize_execution(pd.DataFrame(rows), min_graded=2)
+    deltas = [ex["delta"] for ex in out["examples"]]
+    assert 219794.0 not in deltas
+    assert -215980.0 not in deltas
+    assert any(abs(d - 3814.0) < 0.01 for d in deltas)
+
+
+def test_spread_wing_stays_with_the_short_when_a_put_is_present():
+    day = date(2026, 11, 25)
+    longs = [7010.0, 7100.0, 7200.0, 7300.0]
+    rows = [
+        _row(symbol="SPXW", trade_symbol="SHORT", option_type="C",
+             option_strike=7045.0, direction="Sold",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=1000.0, strategy="Call Spread"),
+        _row(symbol="SPXW", trade_symbol="WING", option_type="C",
+             option_strike=7050.0, direction="Bought",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=-200.0, strategy="Call Spread"),
+    ]
+    for strike in longs:
+        rows.append(_row(
+            symbol="SPXW", trade_symbol=f"L{int(strike)}", option_type="C",
+            option_strike=strike, direction="Bought",
+            open_date=day, option_expiry=day, close_date=day,
+            early_close_vs_expiry_delta=10.0, strategy="Long Call",
+        ))
+    rows.append(_row(
+        symbol="SPXW", trade_symbol="PUT", option_type="P",
+        option_strike=6000.0, direction="Bought",
+        open_date=day, option_expiry=day, close_date=day,
+        early_close_vs_expiry_delta=15.0, strategy="Long Put",
+    ))
+    landed = verdicts_landed(pd.DataFrame(rows), day - timedelta(days=1), day)
+    spreads = [v for v in landed if v["structure"] == "Call Spread"]
+    assert len(spreads) == 1
+    assert spreads[0]["delta"] == 800.0
+    assert all(v["delta"] != 1000.0 for v in landed)
+    assert sum(1 for v in landed if v["structure"] is None) == 5
+
+
+def test_same_day_long_call_and_put_stay_singles():
+    day = date(2026, 3, 2)
+    df = pd.DataFrame([
+        _row(symbol="SPXW", trade_symbol="SPXW-C", option_type="C",
+             option_strike=6000.0, direction="Bought",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=-20.0),
+        _row(symbol="SPXW", trade_symbol="SPXW-P", option_type="P",
+             option_strike=5900.0, direction="Bought",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=15.0),
+    ])
+    landed = verdicts_landed(df, day - timedelta(days=1), day)
+    assert len(landed) == 2
+    assert all(v["structure"] is None for v in landed)
+
+
+def test_multi_day_bought_call_and_put_stay_a_strangle():
+    opened = date(2026, 3, 2)
+    expiry = date(2026, 3, 20)
+    df = pd.DataFrame([
+        _row(symbol="IWM", trade_symbol="IWM-C", option_type="C",
+             option_strike=220.0, direction="Bought",
+             open_date=opened, option_expiry=expiry,
+             early_close_vs_expiry_delta=-10.0),
+        _row(symbol="IWM", trade_symbol="IWM-P", option_type="P",
+             option_strike=200.0, direction="Bought",
+             open_date=opened, option_expiry=expiry,
+             early_close_vs_expiry_delta=-5.0),
+    ])
+    landed = verdicts_landed(df, expiry - timedelta(days=6), expiry)
+    assert len(landed) == 1
+    assert landed[0]["structure"] == "Strangle"
+
+
+def test_same_day_short_call_and_put_stay_a_strangle():
+    day = date(2026, 3, 2)
+    df = pd.DataFrame([
+        _row(symbol="SPXW", trade_symbol="SPXW-SC", option_type="C",
+             option_strike=6000.0, direction="Sold",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=40.0),
+        _row(symbol="SPXW", trade_symbol="SPXW-SP", option_type="P",
+             option_strike=5900.0, direction="Sold",
+             open_date=day, option_expiry=day, close_date=day,
+             early_close_vs_expiry_delta=25.0),
+    ])
+    landed = verdicts_landed(df, day - timedelta(days=1), day)
+    assert len(landed) == 1
+    assert landed[0]["structure"] == "Strangle"
 
 
 def test_two_same_direction_puts_stay_independent():

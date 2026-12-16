@@ -123,10 +123,13 @@ per_symbol as (
         sum(signed_qty_today)                                      as net_history_qty,
         min(running_qty)                                           as min_running_qty,
         countif(action = 'equity_sell_short')                      as short_fills,
-        -- first-fill per-share price (that-date units) — weakest cost fallback
+        -- first-fill per-share price (that-date units) — weakest cost fallback.
+        -- Same-day sells tie on trade_date and action. stg_history does
+        -- not expose a row id, so quantity then amount picks one fill
+        -- and the price stays stable across rebuilds.
         array_agg(
             safe_divide(abs(amount), nullif(quantity, 0))
-            order by trade_date, action
+            order by trade_date, action, quantity, amount
             limit 1
         )[safe_offset(0)]                                          as first_fill_price
     from running

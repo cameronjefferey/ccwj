@@ -31,11 +31,161 @@ symbol_meta as (
 ),
 
 ---------------------------------------------------------------------
--- One win/loss per outcome. A same-day spread (both legs share
--- open_date and expiry) is one outcome. Standalone contracts and
--- equity sessions stay one row each (trade_symbol is unique).
--- $0 rounds to neither.
+-- One win/loss per real trade. A vertical with the same number of
+-- short and long legs pairs each short with the mutually nearest long
+-- (same type, same expiry, same open date). Unequal counts, or a
+-- nearest strike that is not mutual, stay ONE result for that day so
+-- we do not invent a huge loss and an offsetting win. A straddle,
+-- strangle, or iron condor is one result for that open date and
+-- expiry. Standalone contracts and equity sessions stay one
+-- row each. P&L is still the sum of the legs.
 ---------------------------------------------------------------------
+vertical_legs as (
+    select *
+    from classified
+    where strategy in (
+        'Call Spread', 'Put Spread',
+        'Diagonal Call Spread', 'Diagonal Put Spread'
+    )
+),
+
+vertical_balance as (
+    select
+        tenant_id, account, user_id, symbol, strategy, open_date, option_expiry,
+        countif(direction = 'Sold') as n_short,
+        countif(direction = 'Bought') as n_long
+    from vertical_legs
+    group by 1, 2, 3, 4, 5, 6, 7
+),
+
+vertical_pairs as (
+    select
+        s.tenant_id, s.account, s.user_id, s.symbol, s.strategy,
+        s.open_date, s.option_expiry,
+        s.trade_symbol as short_symbol,
+        l.trade_symbol as long_symbol,
+        abs(s.option_strike - l.option_strike) as dist,
+        -- Same tie-break as same_day_ranked in int_strategy_classification:
+        -- nearest strike, then the credit wing (long above a short call,
+        -- below a short put). A symbol-name tie was labeling the upper
+        -- short Naked Call.
+        case
+            when upper(left(coalesce(s.option_type, ''), 1)) = 'P'
+                then if(l.option_strike < s.option_strike, 0, 1)
+            else if(l.option_strike > s.option_strike, 0, 1)
+        end as wing_penalty
+    from vertical_legs s
+    join vertical_legs l
+        on s.account = l.account
+        and (s.user_id is not distinct from l.user_id)
+        and (s.tenant_id is not distinct from l.tenant_id)
+        and s.symbol = l.symbol
+        and s.strategy = l.strategy
+        and (s.open_date is not distinct from l.open_date)
+        and (s.option_expiry is not distinct from l.option_expiry)
+        and s.direction = 'Sold'
+        and l.direction = 'Bought'
+),
+
+vertical_ranked as (
+    select
+        *,
+        row_number() over (
+            partition by tenant_id, account, user_id, symbol, strategy,
+                open_date, option_expiry, short_symbol
+            order by dist, wing_penalty, long_symbol
+        ) as rn_short,
+        row_number() over (
+            partition by tenant_id, account, user_id, symbol, strategy,
+                open_date, option_expiry, long_symbol
+            order by dist, wing_penalty, short_symbol
+        ) as rn_long
+    from vertical_pairs
+),
+
+vertical_mutual as (
+    select *
+    from vertical_ranked
+    where rn_short = 1 and rn_long = 1
+),
+
+vertical_mutual_n as (
+    select
+        tenant_id, account, user_id, symbol, strategy, open_date, option_expiry,
+        count(*) as n_mutual
+    from vertical_mutual
+    group by 1, 2, 3, 4, 5, 6, 7
+),
+
+vertical_pair_key as (
+    select
+        m.tenant_id, m.account, m.user_id, m.trade_symbol, m.pair_key
+    from (
+        select tenant_id, account, user_id, short_symbol as trade_symbol,
+            short_symbol as pair_key,
+            symbol, strategy, open_date, option_expiry
+        from vertical_mutual
+        union all
+        select tenant_id, account, user_id, long_symbol,
+            short_symbol,
+            symbol, strategy, open_date, option_expiry
+        from vertical_mutual
+    ) m
+    join vertical_balance b
+        on m.account = b.account
+        and (m.user_id is not distinct from b.user_id)
+        and (m.tenant_id is not distinct from b.tenant_id)
+        and m.symbol = b.symbol
+        and m.strategy = b.strategy
+        and (m.open_date is not distinct from b.open_date)
+        and (m.option_expiry is not distinct from b.option_expiry)
+    join vertical_mutual_n n
+        on m.account = n.account
+        and (m.user_id is not distinct from n.user_id)
+        and (m.tenant_id is not distinct from n.tenant_id)
+        and m.symbol = n.symbol
+        and m.strategy = n.strategy
+        and (m.open_date is not distinct from n.open_date)
+        and (m.option_expiry is not distinct from n.option_expiry)
+    where b.n_short = b.n_long
+      and b.n_short > 0
+      and n.n_mutual = b.n_short
+),
+
+leg_units as (
+    select
+        c.*,
+        case
+            when c.strategy in (
+                'Call Spread', 'Put Spread',
+                'Diagonal Call Spread', 'Diagonal Put Spread'
+            )
+            then coalesce(
+                vk.pair_key,
+                concat(
+                    coalesce(cast(c.open_date as string), ''),
+                    '|',
+                    coalesce(cast(c.option_expiry as string), ''),
+                    '|day'
+                )
+            )
+            when c.strategy in ('Straddle', 'Strangle', 'Iron Condor')
+            then concat(
+                coalesce(cast(c.open_date as string), ''),
+                '|',
+                coalesce(cast(c.option_expiry as string), ''),
+                '|day'
+            )
+            else c.trade_symbol
+        end as unit_key
+    from classified c
+    left join vertical_pair_key vk
+        on c.account = vk.account
+        and (c.user_id is not distinct from vk.user_id)
+        and (c.tenant_id is not distinct from vk.tenant_id)
+        and c.trade_symbol = vk.trade_symbol
+),
+
 outcome_units as (
     select
         tenant_id,
@@ -43,22 +193,10 @@ outcome_units as (
         user_id,
         symbol,
         strategy,
-        case
-            when strategy in (
-                'Call Spread', 'Put Spread', 'Iron Condor',
-                'Diagonal Call Spread', 'Diagonal Put Spread',
-                'Straddle', 'Strangle'
-            )
-            then concat(
-                coalesce(cast(open_date as string), ''),
-                '|',
-                coalesce(cast(option_expiry as string), '')
-            )
-            else trade_symbol
-        end as unit_key,
+        unit_key,
         logical_and(status = 'Closed') as unit_closed,
         sum(total_pnl) as unit_pnl
-    from classified
+    from leg_units
     group by 1, 2, 3, 4, 5, 6
 ),
 

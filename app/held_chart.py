@@ -42,7 +42,7 @@ UNDERLYING_CLOSES_QUERY = """
         date,
         ANY_VALUE(close_price) AS close_price
     FROM `ccwj-dbt.analytics.stg_daily_prices`
-    WHERE UPPER(TRIM(symbol)) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(symbol)) = UPPER(TRIM(@symbol))
       AND date IS NOT NULL
       AND close_price IS NOT NULL
     GROUP BY date
@@ -60,7 +60,7 @@ OPTION_MARKS_QUERY = """
         market_value,
         quantity
     FROM `ccwj-dbt.analytics.int_option_marks_daily`
-    WHERE UPPER(TRIM(underlying_symbol)) = UPPER(TRIM('{symbol}'))
+    WHERE UPPER(TRIM(underlying_symbol)) = UPPER(TRIM(@symbol))
     {tenant_filter}
 """
 
@@ -76,13 +76,16 @@ def fetch_held_series(client, safe_symbol, tenant_filter):
     value (or disappears). Never raises.
     """
     from app.query_cache import cached_query_df
+    from app.symbol_sql import bind_symbol
 
     closes = pd.DataFrame()
     marks = pd.DataFrame()
     try:
+        closes_sql, closes_cfg = bind_symbol(UNDERLYING_CLOSES_QUERY, safe_symbol)
         frame = cached_query_df(
             client,
-            UNDERLYING_CLOSES_QUERY.format(symbol=safe_symbol),
+            closes_sql,
+            job_config=closes_cfg,
             label="underlying_closes",
         )
         if frame is not None:
@@ -92,11 +95,14 @@ def fetch_held_series(client, safe_symbol, tenant_filter):
             "if-held underlying closes failed for %s: %s", safe_symbol, exc
         )
     try:
+        marks_sql, marks_cfg = bind_symbol(
+            OPTION_MARKS_QUERY.format(tenant_filter=tenant_filter or ""),
+            safe_symbol,
+        )
         frame = cached_query_df(
             client,
-            OPTION_MARKS_QUERY.format(
-                symbol=safe_symbol, tenant_filter=tenant_filter or ""
-            ),
+            marks_sql,
+            job_config=marks_cfg,
             label="option_marks",
         )
         if frame is not None:
@@ -238,7 +244,7 @@ def held_page_summary(charts):
     """
     if not charts:
         return None
-    rows = [_held_table_row(c) for c in charts]
+    rows = [_held_table_row(c) for c in _collapse_held_spreads(charts)]
     total = _held_table_total(rows)
     count = len(rows)
     return {
@@ -292,6 +298,121 @@ def _held_table_total(rows):
     }
 
 
+def _held_root(chart):
+    """Underlying for grouping a spread's legs.
+
+    The chart's own underlying wins. Otherwise the root is the OCC
+    ticker before the 6-digit expiry, which is packed
+    (``SPXW261125C07045000``) or spaced (``SPXW  261125C07045000``).
+    """
+    underlying = str(chart.get("symbol") or chart.get("underlying_symbol") or "").strip()
+    if underlying:
+        return underlying.upper()
+    from app.option_formatting import parse_occ
+    parsed = parse_occ(chart.get("trade_symbol"))
+    if parsed and parsed.get("root"):
+        return str(parsed["root"]).upper()
+    symbol = str(chart.get("trade_symbol") or "").strip()
+    return symbol.split()[0].upper() if symbol else ""
+
+
+def _held_wing_penalty(short, long):
+    """0 when the long is the credit wing: above a short call, below a short put."""
+    try:
+        short_k = float(short.get("strike"))
+        long_k = float(long.get("strike"))
+    except (TypeError, ValueError):
+        return 1
+    if str(short.get("option_type") or "").upper().startswith("P"):
+        return 0 if long_k < short_k else 1
+    return 0 if long_k > short_k else 1
+
+
+def _collapse_held_spreads(charts):
+    """One If-held table row per vertical. The legs stay separate charts."""
+    buckets = {}
+    for chart in charts or []:
+        key = (
+            str(chart.get("tenant_id") or ""),
+            _held_root(chart),
+            str(chart.get("open_date") or "")[:10],
+            str(chart.get("expiry_date") or "")[:10],
+            str(chart.get("option_type") or "")[:1].upper(),
+        )
+        buckets.setdefault(key, []).append(chart)
+    collapsed = []
+    for group in buckets.values():
+        shorts = [c for c in group if c.get("direction") == "Sold"]
+        longs = [c for c in group if c.get("direction") == "Bought"]
+        used = set()
+        def _qty(chart):
+            try:
+                return abs(float(chart.get("contracts") or 0))
+            except (TypeError, ValueError):
+                return 0.0
+
+        for short in shorts:
+            same_size = [
+                leg for leg in longs
+                if abs(_qty(leg) - _qty(short)) < 1e-6 and id(leg) not in used
+            ]
+            if not same_size:
+                continue
+            long = min(
+                same_size,
+                key=lambda leg: (
+                    abs(float(short.get("strike") or 0) - float(leg.get("strike") or 0)),
+                    _held_wing_penalty(short, leg),
+                    leg.get("trade_symbol") or "",
+                ),
+            )
+            back = min(
+                shorts,
+                key=lambda leg: (
+                    abs(float(leg.get("strike") or 0) - float(long.get("strike") or 0)),
+                    _held_wing_penalty(leg, long),
+                    leg.get("trade_symbol") or "",
+                ),
+            )
+            if back is short and id(long) not in used and id(short) not in used:
+                collapsed.append(_merge_held_spread(short, long))
+                used.add(id(short))
+                used.add(id(long))
+        for chart in group:
+            if id(chart) not in used:
+                collapsed.append(chart)
+    collapsed.sort(
+        key=lambda chart: abs(float(chart.get("difference") or 0)),
+        reverse=True,
+    )
+    return collapsed
+
+
+def _merge_held_spread(short, long):
+    realized = float(short.get("realized_pnl") or 0) + float(long.get("realized_pnl") or 0)
+    if_held = float(short.get("pnl_if_held") or 0) + float(long.get("pnl_if_held") or 0)
+    delta = float(short.get("difference") or 0) + float(long.get("difference") or 0)
+    strikes = sorted([
+        float(short.get("strike") or 0),
+        float(long.get("strike") or 0),
+    ])
+
+    def _strike(value):
+        return f"${int(value)}" if value == int(value) else f"${value:g}"
+
+    kind = "put" if str(short.get("option_type") or "").upper().startswith("P") else "call"
+    merged = dict(short)
+    merged["label"] = f"{_strike(strikes[0])} / {_strike(strikes[1])} {kind} spread"
+    merged["contracts"] = short.get("contracts")
+    merged["realized_pnl"] = round(realized, 2)
+    merged["pnl_if_held"] = round(if_held, 2)
+    merged["difference"] = round(delta, 2)
+    merged["realized_display"] = _signed_money(merged["realized_pnl"])
+    merged["if_held_display"] = _signed_money(merged["pnl_if_held"])
+    merged["dom_id"] = short.get("dom_id") or long.get("dom_id")
+    return merged
+
+
 def _held_table_row(chart):
     """One expanded-table line. Contract reads like ``$41 call Sep 12 '25``."""
     expired = ""
@@ -340,6 +461,43 @@ def outcome_pill(difference):
     return f"{amount} less if held"
 
 
+def _held_for_round_trip(chart, outcome):
+    """One round trip is graded on its own quantity.
+
+    The chart is the whole contract. A same-day re-entry that the page
+    split into a 1-lot must not inherit a 9-lot settlement.
+    """
+    full = chart.get("pnl_if_held")
+    full_delta = chart.get("difference")
+    try:
+        qty = abs(float(outcome.get("quantity") or 0))
+        chart_qty = abs(float(chart.get("contracts") or 0))
+    except (TypeError, ValueError):
+        return full, full_delta
+    if qty <= 0 or chart_qty <= 0 or abs(qty - chart_qty) < 0.01:
+        return full, full_delta
+    intrinsic = chart.get("expiry_price")
+    if intrinsic is None:
+        return full, full_delta
+    direction = str(outcome.get("direction") or chart.get("direction") or "")
+    settlement = float(intrinsic) * 100.0 * qty
+    if direction == "Sold":
+        open_cash = abs(float(outcome.get("premium_received") or 0))
+        if_held = open_cash - settlement
+    else:
+        paid = outcome.get("premium_paid")
+        if paid is None:
+            paid = outcome.get("cost") or 0
+        if_held = -abs(float(paid)) + settlement
+    if_held = round(if_held, 2)
+    realized = outcome.get("pnl")
+    if realized is None:
+        realized = outcome.get("realized_pnl")
+    if realized is None:
+        return if_held, full_delta
+    return if_held, round(float(realized) - if_held, 2)
+
+
 def stamp_held_column(charts, outcomes):
     """Mark early-closed option rows that have an expiry counterfactual.
 
@@ -376,12 +534,78 @@ def stamp_held_column(charts, outcomes):
                 chart = matches[0]
         if chart is None:
             continue
-        delta = chart.get("difference")
+        if_held, delta = _held_for_round_trip(chart, outcome)
         outcome["held_id"] = chart.get("dom_id")
         outcome["held_pill"] = outcome_pill(delta)
-        outcome["pnl_if_held"] = chart.get("pnl_if_held")
+        outcome["pnl_if_held"] = if_held
         outcome["held_better"] = delta is not None and float(delta) < 0
     return outcomes
+
+
+def expand_held_round_trips(charts, outcomes):
+    """One If-held card per round trip, on that trip's quantity.
+
+    A reused strike is one warehouse row whose contract count is every
+    buy that day. The legs table already split those buys. Each card
+    then uses its own quantity instead of that sum.
+    """
+    if not charts or not outcomes:
+        return charts
+    grouped = {}
+    for outcome in outcomes:
+        if str(outcome.get("type") or "") != "option":
+            continue
+        if outcome.get("pnl_if_held") is None:
+            continue
+        key = (
+            str(outcome.get("tenant_id") or ""),
+            str(outcome.get("trade_symbol") or ""),
+            str(outcome.get("open_date") or "")[:10],
+        )
+        grouped.setdefault(key, []).append(outcome)
+    expanded = []
+    for chart in charts:
+        key = (
+            str(chart.get("tenant_id") or ""),
+            str(chart.get("trade_symbol") or ""),
+            str(chart.get("open_date") or "")[:10],
+        )
+        chart_qty = abs(float(chart.get("contracts") or 0))
+        trips = [
+            row for row in grouped.get(key, [])
+            if 0 < abs(float(row.get("quantity") or 0)) < chart_qty - 0.01
+        ]
+        if len(trips) < 2:
+            expanded.append(chart)
+            continue
+        for index, trip in enumerate(trips):
+            piece = dict(chart)
+            qty = abs(float(trip.get("quantity") or 0))
+            if_held = trip.get("pnl_if_held")
+            realized = trip.get("pnl")
+            if realized is None:
+                realized = trip.get("realized_pnl")
+            realized_r = round(float(realized or 0), 2)
+            if_held_r = round(float(if_held or 0), 2)
+            delta = round(realized_r - if_held_r, 2)
+            piece["contracts"] = int(round(qty)) if abs(qty - round(qty)) < 0.01 else qty
+            piece["realized_pnl"] = realized_r
+            piece["pnl_if_held"] = if_held_r
+            piece["difference"] = delta
+            piece["realized_display"] = _signed_money(realized_r)
+            piece["if_held_display"] = _signed_money(if_held_r)
+            piece["difference_display"] = outcome_pill(delta)
+            piece["dom_id"] = f"{chart.get('dom_id') or 'held'}-t{index}"
+            basis = abs(float(trip.get("premium_paid") or 0)) or abs(
+                float(trip.get("premium_received") or 0)
+            )
+            if qty > 0 and basis > 0:
+                open_px = basis / (qty * 100.0)
+                piece["open_price"] = round(open_px, 4)
+                piece["open_price_display"] = _price_display(open_px)
+            trip["held_id"] = piece["dom_id"]
+            expanded.append(piece)
+    return expanded
 
 
 def peek_held_summary(charts, limit=48):
@@ -427,7 +651,9 @@ def _chart_for_row(row, prices, marks, *, keep, label_for):
     exp_d = _as_date(row.get("option_expiry"))
     if open_d is None or close_d is None or exp_d is None:
         return None
-    if not (open_d <= close_d < exp_d):
+    # A close on the expiry day is graded, including a multi-day
+    # option closed that session. The story card already counts it.
+    if not (open_d <= close_d <= exp_d):
         return None
     if keep is not None and not keep(open_d):
         return None
@@ -468,7 +694,10 @@ def _chart_for_row(row, prices, marks, *, keep, label_for):
         prices=prices,
         mark_days=mark_days,
     )
-    if len(points) < 2:
+    # A same-day trade can be one point when the settlement price is
+    # missing. The If-held dollar is already known from the warehouse
+    # delta, so the legs column still shows it.
+    if len(points) < 2 and close_d != exp_d:
         return None
 
     label, expiry_label = _contract_label(option_type, strike, exp_d)
@@ -491,6 +720,7 @@ def _chart_for_row(row, prices, marks, *, keep, label_for):
     return {
         "tenant_id": tenant,
         "trade_symbol": trade_symbol,
+        "symbol": _text(row.get("symbol")),
         "label": label,
         "expiry_label": expiry_label,
         "account": account,
@@ -622,6 +852,24 @@ def _build_points(*, open_d, close_d, exp_d, open_px, close_px,
             "total": round(price * CONTRACT_MULTIPLIER * contracts, 2),
             "kind": kind,
             "source": source,
+        })
+    # A 0DTE round trip is one calendar date, so the loop above keeps
+    # only the fill. The settlement close is still the If-held comparison.
+    if same_day and expiry_intrinsic is not None and not any(
+        p["kind"] == "expiry" for p in points
+    ):
+        tick = (
+            f"{exp_d.strftime('%b')} {exp_d.day} '{exp_d.strftime('%y')}"
+            if crosses_year else _fmt_day(exp_d)
+        )
+        settle = max(float(expiry_intrinsic), 0.0)
+        points.append({
+            "date": exp_d.isoformat(),
+            "tick": tick,
+            "price": round(settle, 4),
+            "total": round(settle * CONTRACT_MULTIPLIER * contracts, 2),
+            "kind": "expiry",
+            "source": "intrinsic",
         })
     return points, held_from_marks, held_estimated
 

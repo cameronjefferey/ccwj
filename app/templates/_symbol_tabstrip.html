@@ -39,6 +39,13 @@
         padding: .5rem .75rem 1rem;
         margin: 0 -.5rem 0;
     }
+    @media (max-width: 576px) {
+        .sym-tabstrip {
+            position: relative;
+            top: auto;
+            margin-bottom: .75rem;
+        }
+    }
     @media (min-width: 768px) {
         .sym-tabstrip {
             margin-left: -1.5rem;
@@ -231,6 +238,10 @@
             align-items: center;
             padding: .15rem .25rem .25rem;
         }
+        .sym-tabstrip__search input,
+        .sym-tabstrip__mobile select {
+            min-height: 40px;
+        }
         .sym-tabstrip__mobile select {
             flex: 1;
             font-size: .9rem;
@@ -248,6 +259,8 @@
             font-size: 1rem;
             line-height: 1;
             cursor: pointer;
+            min-width: 40px;
+            min-height: 40px;
         }
         .sym-tabstrip__mobile button:disabled { opacity: .35; }
     }

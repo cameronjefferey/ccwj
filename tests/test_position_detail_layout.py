@@ -16,7 +16,8 @@ def test_story_order_is_headline_mirror_chart_matrix_then_legs():
     by_type = PAGE.find('id="pd-by-type"')
     raw = PAGE.find('id="pd-raw"')
     matrix = PAGE.find('id="pd-matrix"')
-    assert stats < story < mirror_end < chart < matrix < legs < worked < details
+    # Story tiles sit under the chart. The matrix starts closed.
+    assert stats < mirror_end < chart < story < matrix < legs < worked < details
     assert "Across everything" not in PAGE
     assert "individual fill" not in PAGE
     assert '_history_window_note.html' not in PAGE
@@ -28,7 +29,8 @@ def test_story_order_is_headline_mirror_chart_matrix_then_legs():
     assert details < by_type < raw
     assert matrix < details
     assert '<details class="pd-fold" id="pd-details">' in PAGE
-    assert '<details class="pd-fold" id="pd-matrix" open>' in PAGE
+    assert '<details class="pd-fold" id="pd-matrix">' in PAGE
+    assert '<details class="pd-fold" id="pd-matrix" open>' not in PAGE
     assert "Breakdown by type and the raw log" in PAGE
     assert PAGE.count('{% include "_story_summary.html" %}') == 1
     assert PAGE.count('{% include "_held_to_expiry.html" %}') == 1
@@ -49,7 +51,8 @@ def test_gain_and_loss_are_one_pair_and_cards_share_one_style():
         assert old not in PAGE
     assert 'class="wl-win"' in PAGE or 'tone = "wl-win"' in PAGE
     assert 'tone = "wl-loss"' in PAGE
-    assert '<details class="pd-fold" id="pd-matrix" open>' in PAGE
+    assert '<details class="pd-fold" id="pd-matrix">' in PAGE
+    assert '<details class="pd-fold" id="pd-matrix" open>' not in PAGE
 
 
 def test_hero_scope_chips_sit_in_the_hero_not_a_full_width_bar():

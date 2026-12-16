@@ -323,6 +323,226 @@ def test_mark_stored_as_contract_dollars_is_normalized_per_share():
     assert option_mark_per_share(0, 0, -1) == 0
 
 
+def test_if_held_table_groups_a_spread_into_one_row():
+    short = {
+        "tenant_id": "t",
+        "trade_symbol": "SPXW261125C07740000",
+        "direction": "Sold",
+        "option_type": "call",
+        "strike": 7740,
+        "expiry_date": "2026-11-25",
+        "close_date_label": "Nov 25",
+        "label": "$7740 call",
+        "contracts": 10,
+        "realized_pnl": 4000,
+        "pnl_if_held": -215794,
+        "difference": 219794,
+        "realized_display": "$4,000",
+        "if_held_display": "-$215,794",
+        "dom_id": "held-short",
+    }
+    long = {
+        "tenant_id": "t",
+        "trade_symbol": "SPXW261125C07745000",
+        "direction": "Bought",
+        "option_type": "call",
+        "strike": 7745,
+        "expiry_date": "2026-11-25",
+        "close_date_label": "Nov 25",
+        "label": "$7745 call",
+        "contracts": 10,
+        "realized_pnl": -3800,
+        "pnl_if_held": 212180,
+        "difference": -215980,
+        "realized_display": "-$3,800",
+        "if_held_display": "$212,180",
+        "dom_id": "held-long",
+    }
+    summary = held_page_summary([short, long])
+    assert summary["count"] == 1
+    assert len(summary["rows"]) == 1
+    row = summary["rows"][0]
+    assert "call spread" in row["contract"]
+    assert row["contracts"] == 10
+    assert row["pill"] == "$3,814 less if held"
+    assert summary["total"]["contracts"] == 10
+
+
+def test_unspaced_occ_symbols_group_as_one_spread():
+    """Warehouse OCC has no space. A spaced test symbol is not enough."""
+    from app.held_chart import _held_root
+
+    assert _held_root({"trade_symbol": "SPXW261125C07045000"}) == "SPXW"
+    assert _held_root({"trade_symbol": "SPXW  261125C07045000"}) == "SPXW"
+    assert _held_root({
+        "trade_symbol": "SPXW261125C07045000",
+        "symbol": "SPXW",
+    }) == "SPXW"
+    day = date(2026, 11, 25)
+    prices = _prices([(day, 7742.0)])
+    common = dict(
+        option_expiry=day,
+        open_date=day,
+        close_date=day,
+        contracts=1,
+        gradeable_early_close=True,
+        underlying_close_at_expiry=7742.0,
+        intrinsic_at_expiry=0.0,
+    )
+    charts = build_held_charts(pd.DataFrame([
+        _row(
+            **common,
+            symbol="SPXW",
+            trade_symbol="SPXW261125C07740000",
+            option_type="C",
+            option_strike=7740.0,
+            direction="Sold",
+            realized_pnl=200.0,
+            cost_to_close=-50.0,
+            proceeds_from_close=0.0,
+            early_close_vs_expiry_delta=150.0,
+        ),
+        _row(
+            **common,
+            symbol="SPXW",
+            trade_symbol="SPXW261125C07745000",
+            option_type="C",
+            option_strike=7745.0,
+            direction="Bought",
+            realized_pnl=-80.0,
+            cost_to_close=0.0,
+            proceeds_from_close=40.0,
+            early_close_vs_expiry_delta=-40.0,
+        ),
+        _row(
+            **common,
+            symbol="QQQ",
+            trade_symbol="QQQ261125C00600000",
+            option_type="C",
+            option_strike=600.0,
+            direction="Sold",
+            realized_pnl=10.0,
+            cost_to_close=-5.0,
+            proceeds_from_close=0.0,
+            early_close_vs_expiry_delta=5.0,
+        ),
+    ]), prices)
+    assert [c["symbol"] for c in charts if c["trade_symbol"].startswith("SPXW")] == ["SPXW", "SPXW"]
+    summary = held_page_summary(charts)
+    spreads = [row for row in summary["rows"] if "spread" in row["contract"]]
+    assert len(spreads) == 1
+    assert len(summary["rows"]) == 2
+
+
+def test_expiry_day_close_matches_the_story_card():
+    """A multi-day option closed on its expiry day is in both totals."""
+    from app.execution_quality import symbol_execution_callout
+
+    opened = date(2025, 9, 5)
+    expiry = date(2025, 9, 12)
+    row = _row(
+        open_date=opened,
+        close_date=expiry,
+        option_expiry=expiry,
+        realized_pnl=100.0,
+        cost_to_close=-40.0,
+        proceeds_from_close=0.0,
+        early_close_vs_expiry_delta=-500.0,
+        intrinsic_at_expiry=1.0,
+        underlying_close_at_expiry=48.0,
+        expired_worthless=False,
+    )
+    charts = build_held_charts(pd.DataFrame([row]), _prices([
+        (opened, 40.0),
+        (expiry, 48.0),
+    ]))
+    assert len(charts) == 1
+    summary = held_page_summary(charts)
+    callout = symbol_execution_callout(pd.DataFrame([row]), min_graded=1)
+    assert callout["amount_label"] == "$500"
+    assert summary["total"]["net_cost"] == 500.0
+
+
+def test_spread_pairing_requires_the_same_open_and_size():
+    base = {
+        "tenant_id": "t",
+        "symbol": "SPXW",
+        "direction": "Sold",
+        "option_type": "call",
+        "strike": 7740,
+        "open_date": "2026-11-20",
+        "expiry_date": "2026-11-25",
+        "close_date_label": "Nov 25",
+        "label": "$7740 call",
+        "contracts": 10,
+        "realized_pnl": 100,
+        "pnl_if_held": 0,
+        "difference": 100,
+        "realized_display": "$100",
+        "if_held_display": "$0",
+        "dom_id": "s",
+        "trade_symbol": "SPXW261125C07740000",
+    }
+    other_day = {**base, "direction": "Bought", "strike": 7745,
+                 "open_date": "2026-11-18", "trade_symbol": "SPXW261125C07745000",
+                 "difference": -40, "dom_id": "l"}
+    other_size = {**base, "direction": "Bought", "strike": 7745,
+                  "contracts": 1, "trade_symbol": "SPXW261125C07745000",
+                  "difference": -40, "dom_id": "q"}
+    assert held_page_summary([base, other_day])["count"] == 2
+    assert held_page_summary([base, other_size])["count"] == 2
+
+
+def test_same_day_round_trip_shows_if_held_on_the_leg_row():
+    """A 0DTE close is one calendar date. The legs column still shows
+    the If-held dollar, and a re-entry uses that trip's quantity."""
+    day = date(2026, 3, 2)
+    intrinsic = 2.0
+    contracts = 9
+    realized = 9 * (-100 + 50)
+    closing = 9 * 50
+    settlement = intrinsic * 100 * contracts
+    delta = closing - settlement
+    row = _row(
+        trade_symbol="SPXW  260302C06000000",
+        option_strike=6000.0,
+        option_expiry=day,
+        open_date=day,
+        close_date=day,
+        contracts=contracts,
+        realized_pnl=realized,
+        cost_to_close=0.0,
+        proceeds_from_close=float(closing),
+        intrinsic_at_expiry=intrinsic,
+        early_close_vs_expiry_delta=delta,
+        underlying_close_at_expiry=5990.0,
+    )
+    charts = build_held_charts(
+        pd.DataFrame([row]), _prices([(day, 5990.0)])
+    )
+    assert len(charts) == 1
+    assert charts[0]["pnl_if_held"] == pytest.approx(realized - delta)
+    assert "expiry" in [p["kind"] for p in charts[0]["points"]]
+    trips = [
+        {
+            "type": "option",
+            "tenant_id": "snaptrade:abc",
+            "trade_symbol": row["trade_symbol"],
+            "open_date": day.isoformat(),
+            "direction": "Bought",
+            "quantity": 1,
+            "premium_paid": 100,
+            "pnl": -50,
+        }
+        for _ in range(2)
+    ]
+    stamp_held_column(charts, trips)
+    # Paid $100, settlement $2 × 100 × 1 contract. Not the 9-lot dollar.
+    assert trips[0]["pnl_if_held"] == 100
+    assert trips[1]["pnl_if_held"] == 100
+    assert trips[0]["pnl_if_held"] != pytest.approx(charts[0]["pnl_if_held"])
+
+
 def test_open_and_ungraded_contracts_are_omitted():
     prices = _prices([
         (date(2025, 8, 12), 40.0),
@@ -332,8 +552,6 @@ def test_open_and_ungraded_contracts_are_omitted():
     rows = [
         _row(gradeable_early_close=False),
         _row(early_close_vs_expiry_delta=None),
-        # Held through expiration: close date is the expiry. No dashed tail.
-        _row(close_date=date(2025, 9, 12), gradeable_early_close=True),
         _row(contracts=0),
     ]
     assert build_held_charts(pd.DataFrame(rows), prices) == []
@@ -508,7 +726,7 @@ def test_fetch_held_series_returns_empty_frames_when_queries_raise():
 
 
 def test_fetch_held_series_keeps_closes_when_only_marks_raise():
-    def query(_client, sql, label=None):
+    def query(_client, sql, label=None, job_config=None):
         if label == "option_marks":
             raise RuntimeError("marks table missing")
         return pd.DataFrame([{"date": date(2025, 8, 12), "close_price": 40.0}])

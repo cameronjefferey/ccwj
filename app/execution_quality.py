@@ -71,7 +71,17 @@ _EXECUTION_COLUMNS = """
         q.was_rolled, q.roll_new_strike, q.roll_new_expiry,
         q.net_roll_credit, q.peak_unrealized_pnl, q.snapshot_count,
         q.snapshot_density, q.data_reliable, q.pnl_given_back,
-        q.giveback_pct, c.close_price
+        q.giveback_pct, c.close_price, s.strategy
+"""
+
+_EXECUTION_STRATEGY_CTE = """
+    strategies AS (
+        SELECT tenant_id, trade_symbol, ANY_VALUE(strategy) AS strategy
+        FROM `ccwj-dbt.analytics.int_strategy_classification`
+        WHERE 1=1
+        {tenant_filter}
+        GROUP BY tenant_id, trade_symbol
+    )
 """
 
 EXECUTION_REVIEW_QUERY = """
@@ -81,29 +91,37 @@ EXECUTION_REVIEW_QUERY = """
         WHERE 1=1
         {tenant_filter}
     ),
-""" + _EXECUTION_CLOSE_PRICE_CTE + """
+""" + _EXECUTION_CLOSE_PRICE_CTE + """,
+""" + _EXECUTION_STRATEGY_CTE + """
     SELECT
 """ + _EXECUTION_COLUMNS + """
     FROM quality q
     LEFT JOIN closes c
       ON q.tenant_id = c.tenant_id
      AND q.trade_symbol = c.trade_symbol
+    LEFT JOIN strategies s
+      ON q.tenant_id = s.tenant_id
+     AND q.trade_symbol = s.trade_symbol
 """
 
 POSITION_EXECUTION_QUERY = """
     WITH quality AS (
         SELECT *
         FROM `ccwj-dbt.analytics.int_option_exit_quality`
-        WHERE symbol = '{symbol}'
+        WHERE UPPER(TRIM(symbol)) = UPPER(TRIM(@symbol))
         {tenant_filter}
     ),
-""" + _EXECUTION_CLOSE_PRICE_CTE + """
+""" + _EXECUTION_CLOSE_PRICE_CTE + """,
+""" + _EXECUTION_STRATEGY_CTE + """
     SELECT
 """ + _EXECUTION_COLUMNS + """
     FROM quality q
     LEFT JOIN closes c
       ON q.tenant_id = c.tenant_id
      AND q.trade_symbol = c.trade_symbol
+    LEFT JOIN strategies s
+      ON q.tenant_id = s.tenant_id
+     AND q.trade_symbol = s.trade_symbol
 """
 
 # Live open-option record for the Daily Review "right now" block. Reads
@@ -395,11 +413,40 @@ def summarize_execution(df, min_graded=MIN_GRADED_PROFILE, today=None):
     adds_up = _exit_parts_sentence(findings)
 
     # Examples: the largest verdicts, each provable on its position page.
+    # A spread is one swing. Ranking the legs separately surfaces a
+    # bought-back short and its long wing as two huge offsetting numbers.
     examples = []
-    ex = graded.reindex(
-        graded["early_close_vs_expiry_delta"].abs()
-        .sort_values(ascending=False).index)
-    for _, row in ex.head(3).iterrows():
+    swing_groups = _cluster_structure_groups(graded.to_dict("records"))
+    swing_groups.sort(
+        key=lambda members: abs(sum(
+            float(m["early_close_vs_expiry_delta"]) for m in members
+        )),
+        reverse=True,
+    )
+    for members in swing_groups[:3]:
+        if len(members) >= 2:
+            delta = sum(float(m["early_close_vs_expiry_delta"]) for m in members)
+            title = _structure_action(members).rstrip(".")
+            caption = ("vs holding to expiry" if delta < 0
+                       else "better than expiry")
+            closed = ""
+            try:
+                closed = _date_label(members[0].get("close_date"), today)
+            except (TypeError, ValueError):
+                closed = ""
+            if closed:
+                title = f"{title} · {closed}"
+            examples.append({
+                "symbol": members[0]["symbol"],
+                "desc": title,
+                "caption": caption,
+                "delta": round(delta, 2),
+                "delta_text": _signed(delta),
+                "tone": "pos" if delta >= 0 else "neg",
+                "close_label": closed,
+            })
+            continue
+        row = members[0]
         delta = float(row["early_close_vs_expiry_delta"])
         label = _contract_label(row)
         if row["was_rolled"]:
@@ -761,6 +808,15 @@ def _fmt_strikes(members):
     return " / ".join(bits)
 
 
+def _is_same_day_long_buy(row):
+    """Bought contract that expires the day it was opened."""
+    if str(row.get("direction") or "") != "Bought":
+        return False
+    opened = str(row.get("open_date") or "")[:10]
+    expiry = str(row.get("option_expiry") or "")[:10]
+    return bool(opened) and opened == expiry
+
+
 def _structure_kind(members):
     sides = {_option_side(m) for m in members} - {""}
     dirs = {str(m.get("direction") or "") for m in members}
@@ -888,7 +944,25 @@ def _cluster_structure_groups(records):
             continue
         sides = {_option_side(m) for m in members} - {""}
         if sides >= {"C", "P"}:
-            groups.append(members)
+            # Pair a short with its long wing first. A same-day long that
+            # is not that wing (Long Call / Long Put) stays a scalp. A
+            # spread's long leg stays with the short.
+            paired = _pair_vertical_legs(members)
+            loose = []
+            for group in paired:
+                if len(group) >= 2:
+                    groups.append(group)
+                    continue
+                # Not the matched wing. A same-day long buy stays a
+                # single even if a stale Call Spread tag is still on it.
+                if _is_same_day_long_buy(group[0]):
+                    groups.append(group)
+                else:
+                    loose.append(group[0])
+            if len(loose) >= 2 and _is_multi_leg_structure(loose):
+                groups.append(loose)
+            else:
+                groups.extend([[m] for m in loose])
             continue
         groups.extend(_pair_vertical_legs(members))
     return groups
@@ -1128,10 +1202,18 @@ def _close_phrase(cash):
 
 
 def _worth_phrase(expiry_cash):
-    """What the option (or the net spread) was worth at expiry."""
+    """What the option (or the net spread) was worth at expiry.
+
+    A negative settlement is a cost (a short finished in the money).
+    Saying it was "worth" that amount reads as a credit.
+    """
     if expiry_cash is None:
         return None
-    return f"Worth {_verdict_money(abs(expiry_cash))} at expiry"
+    if abs(expiry_cash) < 0.005:
+        return "Worth $0 at expiry"
+    if expiry_cash < 0:
+        return f"Would have cost {_verdict_money(expiry_cash)} at expiry"
+    return f"Worth {_verdict_money(expiry_cash)} at expiry"
 
 
 def _outcome_phrase(delta):
