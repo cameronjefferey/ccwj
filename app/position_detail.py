@@ -2659,6 +2659,7 @@ def _render_position_focus(
     chart_data=None,
     trades_df=None,
     unavailable=False,
+    label_map=None,
 ):
     """One day, or one trade, with a link back to the chart.
 
@@ -2695,7 +2696,13 @@ def _render_position_focus(
             ctx["message"] = f"That date isn't one we can open for {symbol}."
         return make_response(render_template("position_focus.html", **ctx))
 
-    book = classify_chart_book(_normalize_fills(trades_df))
+    if label_map is None:
+        try:
+            from app.routes import _tenant_label_map_for_user
+            label_map = _tenant_label_map_for_user(getattr(current_user, "id", None))
+        except Exception:
+            label_map = {}
+    book = classify_chart_book(_normalize_fills(trades_df), label_map=label_map)
     if kind == "day":
         day = focus["day"]
         iso = day.isoformat()
@@ -4503,6 +4510,7 @@ def position_detail(symbol):
             story_days=story_days,
             chart_data=chart_data,
             trades_df=trades_df,
+            label_map=_tenant_label_map,
         )
     _show_all = request.args.get("show") == "all"
     trade_outcomes, legs_hidden = _limited_rows(

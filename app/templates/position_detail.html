@@ -304,6 +304,15 @@
         pointer-events: auto;
         z-index: 8;
     }
+    .pnl-pin-slot { margin-top: .65rem; }
+    .pnl-pin-slot[hidden] { display: none !important; }
+    .pnl-pin-slot .ht-pnl-tip {
+        position: relative;
+        left: auto;
+        top: auto;
+        width: 100%;
+        max-width: none;
+    }
     .ht-pnl-tip.is-expanded {
         pointer-events: auto;
         max-height: 280px;
@@ -1311,6 +1320,7 @@
     <div class="pnl-chart-box" id="pnl-chart">
         <canvas id="pnlChart"></canvas>
     </div>
+    <div id="pnl-pin-slot" class="pnl-pin-slot" hidden></div>
     <p class="text-muted small mb-0 mt-2">
         Tap a point to pin that day&rsquo;s value. From the card, open that day or a trade that runs longer than a day.
         {% if story_days %}A day in the review still highlights its dot here.{% endif %}
@@ -2674,10 +2684,27 @@
         var showDividends = seriesLive(chartData.dividends);
         var pinnedIso = null;
         var pinnedAt = 0;
+        var selectionIndex = null;
         function clearPin() {
             pinnedIso = null;
             pinnedAt = 0;
+            clearSelected();
             if (window.htPnlTooltip && pnlChart) window.htPnlTooltip.unpin(pnlChart);
+        }
+        function markSelected(iso) {
+            if (selectionIndex == null || !pnlChart) return;
+            var y = totalAt(iso);
+            pnlChart.data.datasets[selectionIndex].data = [{
+                x: iso,
+                y: y == null ? 0 : y
+            }];
+            pnlChart.update();
+        }
+        function clearSelected() {
+            if (selectionIndex == null || !pnlChart) return;
+            if (!pnlChart.data.datasets[selectionIndex].data.length) return;
+            pnlChart.data.datasets[selectionIndex].data = [];
+            pnlChart.update();
         }
         // Chart.js reads a touch as the middle of the plot. Use the finger.
         function chartEventPoint(evt) {
@@ -2844,6 +2871,7 @@
                         x: hit.x,
                         y: hit.y
                     });
+                    markSelected(iso);
                     try {
                         var here = new URL(window.location.href);
                         if (here.hash !== '#pnl-chart') {
@@ -2888,7 +2916,7 @@
                                 var kept = [];
                                 items.forEach(function (item) {
                                     var ds = chart.data.datasets[item.datasetIndex];
-                                    if (!ds) return;
+                                    if (!ds || ds.label === 'Selected') return;
                                     if (ds.yAxisID === 'yPrice') {
                                         if (!chart.isDatasetVisible(item.datasetIndex)) return;
                                     } else if (ds.label !== 'Total' && ds.label !== 'Trade days') {
@@ -2996,12 +3024,25 @@
         if (markerDataset) {
             pnlChart.data.datasets.push(markerDataset);
             markerDsIndex = pnlChart.data.datasets.length - 1;
-            pnlChart.update();
         }
+        pnlChart.data.datasets.push({
+            label: 'Selected',
+            type: 'scatter',
+            data: [],
+            backgroundColor: '#5b8cff',
+            borderColor: '#ffffff',
+            borderWidth: 2,
+            pointRadius: 7,
+            pointHoverRadius: 7,
+            pointHitRadius: 0,
+            order: -2
+        });
+        selectionIndex = pnlChart.data.datasets.length - 1;
+        pnlChart.update();
 
         document.addEventListener('pointerdown', function (ev) {
             if (!pinnedIso) return;
-            var card = document.querySelector('#pnl-chart > .ht-pnl-tip.is-pinned');
+            var card = document.querySelector('.ht-pnl-tip.is-pinned');
             if (card && card.contains(ev.target)) return;
             if (ev.target === pnlChart.canvas) return;
             clearPin();

@@ -2694,7 +2694,7 @@ def build_position_story(
     # the strings that actually render (header chip, card account line,
     # chart tooltip) so a re-sort cannot put the nickname back.
     layout_story_items(story_items, account_labels)
-    attach_chart_links(story_markers, classify_chart_book(fills))
+    attach_chart_links(story_markers, classify_chart_book(fills, label_map=label_map))
     _mask_story_account_labels(story_items, story_markers, stats, label_tenants)
     _apply_closed_contract_tiles(stats, fills)
 

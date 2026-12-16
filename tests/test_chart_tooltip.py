@@ -138,6 +138,84 @@ def test_a_date_can_carry_a_day_trade_and_a_longer_trade():
     assert "480 call" in may8["trades"][0]["label"]
 
 
+def test_same_day_option_with_a_later_expiry_is_a_day_trade():
+    book = _book([
+        (date(2026, 5, 1), "option_buy_to_open", "Call",
+         "QQQ260515C00480000", 1, 2.0, -200.0),
+        (date(2026, 5, 1), "option_sell_to_close", "Call",
+         "QQQ260515C00480000", 1, 3.0, 300.0),
+    ])
+    assert book.by_date["2026-05-01"]["day"] is True
+    assert book.by_date["2026-05-01"]["trades"] == []
+
+
+def test_sale_with_no_lot_does_not_swallow_a_later_buy():
+    book = _book([
+        (date(2024, 6, 1), "equity_sell", "Equity", "QQQ", 10, 20.0, 200.0),
+        (date(2026, 3, 1), "equity_buy", "Equity", "QQQ", 8, 30.0, -240.0),
+    ])
+    june = book.by_date["2024-06-01"]
+    assert june["trades"] == []
+    assert june["day"] is True
+    later = book.by_date["2026-03-01"]["trades"]
+    assert len(later) == 1
+    assert later[0]["open"] == "2026-03-01"
+    assert "2024" not in later[0]["label"]
+    assert all(f["date"].year == 2026 for f in book.get(later[0]["id"])["fills"])
+
+
+def test_reinvested_shares_stay_on_the_open_lot():
+    book = _book([
+        (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 100, 10.0, -1000.0),
+        (date(2026, 6, 1), "dividend_reinvest", "Equity", "QQQ", 2, 11.0, -22.0),
+        (date(2026, 7, 1), "equity_sell", "Equity", "QQQ", 102, 12.0, 1224.0),
+    ])
+    ids = {
+        book.by_date[day]["trades"][0]["id"]
+        for day in ("2026-05-01", "2026-06-01", "2026-07-01")
+    }
+    assert ids == {book.by_date["2026-05-01"]["trades"][0]["id"]}
+    assert "May 1–Jul 1" in book.by_date["2026-05-01"]["trades"][0]["label"]
+
+
+def test_only_an_explicit_short_opens_a_short():
+    book = _book([
+        (date(2026, 5, 1), "equity_sell_short", "Equity", "QQQ", 10, 10.0, 100.0),
+        (date(2026, 5, 8), "equity_buy", "Equity", "QQQ", 10, 9.0, -90.0),
+    ])
+    assert book.by_date["2026-05-01"]["trades"][0]["id"] == (
+        book.by_date["2026-05-08"]["trades"][0]["id"]
+    )
+
+
+def test_assignment_shares_open_the_lot_the_review_would_hold():
+    book = _book([
+        (date(2026, 5, 1), "option_assigned", "Put",
+         "QQQ260501P00470000", 1, 0.0, 0.0),
+        (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 100, 470.0, -47000.0),
+        (date(2026, 6, 1), "equity_sell", "Equity", "QQQ", 100, 480.0, 48000.0),
+    ])
+    label = book.by_date["2026-05-01"]["trades"][0]["label"]
+    assert "May 1–Jun 1" in label
+    assert book.by_date["2026-06-01"]["trades"][0]["label"] == label
+
+
+def test_two_accounts_use_nicknames_not_the_raw_label():
+    df = _trades([
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260515C00480000", 1, 2.0, 200.0, "Schwab Account", "t1"),
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260515C00490000", 1, 2.0, 200.0, "Schwab Account", "t2"),
+    ])
+    book = classify_chart_book(
+        _normalize_fills(df),
+        label_map={"t1": "Roth ·•1234", "t2": "Taxable ·•9876"},
+    )
+    assert {t["acct"] for t in book.by_date["2026-05-01"]["trades"]} == {
+        "Roth ·•1234", "Taxable ·•9876",
+    }
+
+
 def test_same_day_shares_are_a_day_trade():
     book = _book([
         (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 10, 10.0, -100.0),

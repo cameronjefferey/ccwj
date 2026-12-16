@@ -4,9 +4,10 @@ The day-by-day review stays a list of recent days. These links are how a
 chart point opens a single day, or one trade that runs longer than a day,
 including dates the review has not rendered.
 
-A day trade is an option opened on its expiry date, or shares bought and
-sold the same day. Anything opened and closed on different days, or still
-open, is its own trade. A date with neither shows the value only.
+A day trade is anything opened and closed the same day: a same-day option
+(including one whose expiry is later), a 0DTE, or shares bought and sold
+the same day. Multi-day means the position was held overnight, or is still
+open. A date with neither shows the value only.
 """
 
 from __future__ import annotations
@@ -27,8 +28,9 @@ _FLAT_ACTIONS = frozenset({
 })
 _OPT_PLUS = frozenset({"option_buy_to_open", "option_buy_to_close"})
 _OPT_MINUS = frozenset({"option_sell_to_open", "option_sell_to_close"})
-_EQ_PLUS = frozenset({"equity_buy"})
-_EQ_MINUS = frozenset({"equity_sell", "equity_sell_short"})
+_EQ_PLUS = frozenset({"equity_buy", "dividend_reinvest"})
+_EQ_SELL = frozenset({"equity_sell"})
+_EQ_SHORT = frozenset({"equity_sell_short"})
 
 
 def parse_chart_focus(args):
@@ -77,11 +79,13 @@ def series_change(dates, totals, iso):
     return current - previous
 
 
-def classify_chart_book(fills):
+def classify_chart_book(fills, label_map=None):
     """Group normalized fills into day-trades and multi-day trades.
 
     ``fills`` are the story engine's normalized rows (``occ``,
-    ``same_day_expiry``, ``state_key``). Returns a :class:`ChartBook`.
+    ``same_day_expiry``, ``state_key``). ``label_map`` is the same
+    ``{tenant_id: nickname}`` map the review uses. Returns a
+    :class:`ChartBook`.
     """
     book = ChartBook()
     rows = [f for f in (fills or []) if isinstance(f, dict) and f.get("date")]
@@ -89,11 +93,13 @@ def classify_chart_book(fills):
         return book
     rows.sort(key=lambda f: (f["date"], f.get("uid") or 0))
     multi = len({f.get("state_key") or "" for f in rows if f.get("state_key")}) > 1
+    label_map = label_map or {}
 
     episodes = []
     opt_state = {}
     eq_state = {}
     share_flow = {}
+    day_only = set()
 
     for fill in rows:
         action = fill.get("action") or ""
@@ -104,27 +110,27 @@ def classify_chart_book(fills):
             delta = _option_delta(action, fill.get("quantity"))
             if delta is None:
                 continue
-            _apply(state, delta, fill, "o", key[1], episodes)
+            _apply(state, delta, fill, "o", key[1], episodes, label_map)
             continue
-        delta = _equity_delta(action, fill.get("quantity"))
-        if delta is None:
+        if action not in _EQ_PLUS and action not in _EQ_SELL and action not in _EQ_SHORT:
             continue
-        state = eq_state.setdefault(tenant, {"net": 0.0, "ep": None})
-        _apply(state, delta, fill, "e", "shares", episodes)
+        state = eq_state.setdefault(tenant, {"shares": 0.0, "ep": None})
+        _apply_shares(state, fill, episodes, day_only, label_map)
+        if action == "dividend_reinvest":
+            continue
         qty = abs(float(fill.get("quantity") or 0))
         flow = share_flow.setdefault((tenant, fill["date"]), {"buy": 0.0, "sell": 0.0})
-        if action in _EQ_PLUS:
+        if action == "equity_buy":
             flow["buy"] += qty
-        elif action in _EQ_MINUS:
+        elif action in _EQ_SELL or action in _EQ_SHORT:
             flow["sell"] += qty
 
     for ep in episodes:
+        # Held overnight, or still open. A same-day round trip is a day
+        # trade even when the option's expiry is later. A 0DTE whose
+        # expiry line posts the next session was not held overnight.
         one_day = ep["close"] is not None and ep["open"] == ep["close"]
-        day_trade = False
-        if ep["kind"] == "o" and ep["same_day_expiry"]:
-            day_trade = True
-        elif ep["kind"] == "e" and one_day:
-            day_trade = True
+        day_trade = one_day or (ep["kind"] == "o" and ep["same_day_expiry"])
         public = _public_trade(ep, multi=multi)
         book.trades[public["id"]] = {
             **public,
@@ -148,6 +154,8 @@ def classify_chart_book(fills):
     for (_tenant, day), flow in share_flow.items():
         if flow["buy"] > _EPS and flow["sell"] > _EPS:
             book._slot(day.isoformat())["day"] = True
+    for day in day_only:
+        book._slot(day.isoformat())["day"] = True
 
     for slot in book.by_date.values():
         slot["trades"].sort(key=lambda t: (t.get("label") or "", t.get("id") or ""))
@@ -184,7 +192,59 @@ def attach_chart_links(markers, book):
         marker["trades"] = info["trades"]
 
 
-def _apply(state, delta, fill, kind, key, episodes):
+def _apply_shares(state, fill, episodes, day_only, label_map):
+    """Share lots follow the review's running quantity.
+
+    Dividend reinvestments and assignment deliveries are ordinary share
+    fills (``equity_buy`` / ``equity_sell`` / ``dividend_reinvest``), so
+    they move the same count. A sale while flat is not a short: only
+    ``equity_sell_short`` opens one. The unexplained sale stays on the
+    day view and does not swallow a later buy.
+    """
+    action = fill.get("action") or ""
+    qty = abs(float(fill.get("quantity") or 0))
+    before = state["shares"]
+    if action == "equity_sell" and before <= _EPS:
+        day_only.add(fill["date"])
+        return
+    if action == "equity_sell" and before > _EPS and before - qty < -_EPS:
+        ep = state["ep"]
+        if ep is not None:
+            ep["fills"].append(fill)
+            ep["close"] = fill["date"]
+            state["ep"] = None
+        state["shares"] = 0.0
+        day_only.add(fill["date"])
+        return
+    if action in _EQ_PLUS:
+        delta = qty
+    elif action in _EQ_SELL or action in _EQ_SHORT:
+        delta = -qty
+    else:
+        return
+    after = before + delta
+    if abs(before) <= _EPS and abs(after) > _EPS:
+        if after < 0 and action != "equity_sell_short":
+            day_only.add(fill["date"])
+            return
+        ep = _new_episode(fill, "e", "shares", label_map)
+        ep["side"] = "short" if after < 0 else "long"
+        state["ep"] = ep
+        episodes.append(ep)
+    ep = state["ep"]
+    if ep is None:
+        state["shares"] = before
+        day_only.add(fill["date"])
+        return
+    ep["fills"].append(fill)
+    state["shares"] = after
+    if abs(state["shares"]) <= _EPS:
+        state["shares"] = 0.0
+        ep["close"] = fill["date"]
+        state["ep"] = None
+
+
+def _apply(state, delta, fill, kind, key, episodes, label_map=None):
     if delta == "flat":
         ep = state["ep"]
         if ep is not None:
@@ -198,17 +258,7 @@ def _apply(state, delta, fill, kind, key, episodes):
     before = state["net"]
     ep = state["ep"]
     if abs(before) <= _EPS and abs(before + delta) > _EPS:
-        ep = {
-            "kind": kind,
-            "key": key,
-            "tenant": fill.get("state_key") or "",
-            "account": (fill.get("account") or "").strip(),
-            "open": fill["date"],
-            "close": None,
-            "fills": [],
-            "same_day_expiry": False,
-            "occ": fill.get("occ") or {},
-        }
+        ep = _new_episode(fill, kind, key, label_map)
         state["ep"] = ep
         episodes.append(ep)
     if ep is None:
@@ -239,13 +289,21 @@ def _option_delta(action, quantity):
     return None
 
 
-def _equity_delta(action, quantity):
-    qty = abs(float(quantity or 0))
-    if action in _EQ_PLUS:
-        return qty
-    if action in _EQ_MINUS:
-        return -qty
-    return None
+def _new_episode(fill, kind, key, label_map):
+    tenant = fill.get("state_key") or ""
+    raw = (fill.get("account") or "").strip()
+    named = (label_map or {}).get(tenant) if tenant else None
+    return {
+        "kind": kind,
+        "key": key,
+        "tenant": tenant,
+        "account": (str(named).strip() if named else raw),
+        "open": fill["date"],
+        "close": None,
+        "fills": [],
+        "same_day_expiry": False,
+        "occ": fill.get("occ") or {},
+    }
 
 
 def _public_trade(ep, multi=False):

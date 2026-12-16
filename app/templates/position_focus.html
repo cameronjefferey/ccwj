@@ -5,8 +5,13 @@
     .focus-page {
         max-width: 40rem;
         margin: 0 auto;
-        padding: 1rem 1rem 3rem;
+        padding: 1rem 1rem 7rem;
         color: var(--ht-ink, #e8edf7);
+    }
+    @media (max-width: 991.98px) {
+        /* The feedback button sits on the left and covers a status
+           word such as Expired when that row is the last thing on screen. */
+        .focus-page { padding-bottom: 8.5rem; }
     }
     .focus-back {
         display: inline-flex;

@@ -171,7 +171,7 @@
         for (var k in model) next[k] = model[k];
         next.expanded = true;
         fill(el, next);
-        if (el._htBox) {
+        if (el._htBox && !el._htBox.dock) {
           var pos = place(el, el._htBox.w, el._htBox.h, el._htBox.x, el._htBox.y);
           el.style.left = pos.left + "px";
           el.style.top = pos.top + "px";
@@ -259,6 +259,36 @@
     return el;
   }
 
+  function pinSlot() {
+    return document.getElementById("pnl-pin-slot");
+  }
+
+  function dockCard(el) {
+    var slot = pinSlot();
+    if (!slot) return false;
+    if (el.parentNode !== slot) slot.appendChild(el);
+    slot.hidden = false;
+    el.style.position = "relative";
+    el.style.left = "0";
+    el.style.top = "0";
+    el.style.width = "100%";
+    el.style.maxWidth = "none";
+    el.setAttribute("role", "region");
+    el.setAttribute("aria-label", "Selected day");
+    return true;
+  }
+
+  function floatCard(el, host) {
+    if (host && el.parentNode !== host) host.appendChild(el);
+    el.style.position = "absolute";
+    el.style.width = "";
+    el.style.maxWidth = "";
+    el.setAttribute("role", "tooltip");
+    el.removeAttribute("aria-label");
+    var slot = pinSlot();
+    if (slot && !slot.querySelector(".ht-pnl-tip")) slot.hidden = true;
+  }
+
   function hide(el) {
     if (!el) return;
     el._htExpanded = false;
@@ -268,6 +298,10 @@
     markClass(el, "is-pinned", false);
     el.style.opacity = "0";
     el.setAttribute("hidden", "");
+    el.setAttribute("role", "tooltip");
+    el.removeAttribute("aria-label");
+    var slot = pinSlot();
+    if (slot) slot.hidden = true;
   }
 
   function scheduleHide(el) {
@@ -313,6 +347,10 @@
     shown.pinned = !!model.pinned;
     fill(el, shown);
     el.removeAttribute("hidden");
+    if (model.pinned && box && box.dock && dockCard(el)) {
+      el.style.opacity = "1";
+      return;
+    }
     el.style.opacity = "0";
     var pos = place(el, box.w, box.h, box.x, box.y);
     el.style.left = pos.left + "px";
@@ -325,6 +363,8 @@
     var tooltip = context.tooltip;
     var host = hostFor(chart);
     if (!host) return;
+    var pinned = document.querySelector(".ht-pnl-tip.is-pinned");
+    if (pinned && pinned._htPinned) return;
     var el = cardFor(host);
     bindCard(el);
     if (el._htPinned) return;
@@ -338,11 +378,13 @@
       hide(el);
       return;
     }
+    floatCard(el, host);
     paint(el, model, {
       w: host.clientWidth,
       h: host.clientHeight,
       x: tooltip.caretX,
-      y: tooltip.caretY
+      y: tooltip.caretY,
+      dock: false
     });
   }
 
@@ -356,11 +398,14 @@
     var pinned = {};
     for (var k in model) pinned[k] = model[k];
     pinned.pinned = true;
+    // The pinned card sits under the plot so a second tap hits the
+    // point, not a link drawn on top of it.
     paint(el, pinned, {
       w: host.clientWidth,
       h: host.clientHeight,
       x: point ? point.x : 0,
-      y: point ? point.y : 0
+      y: point ? point.y : 0,
+      dock: true
     });
     return el;
   }
@@ -368,10 +413,11 @@
   function unpin(chart) {
     if (!chart) return;
     var host = hostFor(chart);
-    if (!host) return;
-    var el = host.querySelector(":scope > .ht-pnl-tip");
+    var el = document.querySelector(".ht-pnl-tip.is-pinned");
+    if (!el && host) el = host.querySelector(":scope > .ht-pnl-tip");
     if (!el) return;
     hide(el);
+    if (host) floatCard(el, host);
   }
 
   global.htPnlTooltip = {
