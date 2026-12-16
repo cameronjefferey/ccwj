@@ -247,15 +247,22 @@
     return host;
   }
 
+  var cardEl = null;
+
   function cardFor(host) {
-    var el = host.querySelector(":scope > .ht-pnl-tip");
+    if (cardEl && cardEl.isConnected !== false) return cardEl;
+    var slot = pinSlot();
+    var el = (slot && slot.querySelector(".ht-pnl-tip"))
+      || (host && host.querySelector(".ht-pnl-tip"))
+      || (document.querySelector && document.querySelector(".ht-pnl-tip"));
     if (!el) {
       el = document.createElement("div");
       el.className = "ht-pnl-tip";
       el.setAttribute("role", "tooltip");
       el.style.opacity = "0";
-      host.appendChild(el);
+      if (host) host.appendChild(el);
     }
+    cardEl = el;
     return el;
   }
 
@@ -266,6 +273,11 @@
   function dockCard(el) {
     var slot = pinSlot();
     if (!slot) return false;
+    if (slot.querySelectorAll) {
+      slot.querySelectorAll(".ht-pnl-tip").forEach(function (node) {
+        if (node !== el) node.remove();
+      });
+    }
     if (el.parentNode !== slot) slot.appendChild(el);
     slot.hidden = false;
     el.style.position = "relative";
@@ -413,11 +425,24 @@
   function unpin(chart) {
     if (!chart) return;
     var host = hostFor(chart);
-    var el = document.querySelector(".ht-pnl-tip.is-pinned");
-    if (!el && host) el = host.querySelector(":scope > .ht-pnl-tip");
-    if (!el) return;
-    hide(el);
-    if (host) floatCard(el, host);
+    var slot = pinSlot();
+    var all = document.querySelectorAll ? document.querySelectorAll(".ht-pnl-tip") : [];
+    var keep = (cardEl && (!all.length || Array.prototype.indexOf.call(all, cardEl) >= 0))
+      ? cardEl : (all[0] || null);
+    Array.prototype.forEach.call(all, function (node) {
+      if (node !== keep && node.remove) node.remove();
+    });
+    if (slot && slot.querySelectorAll) {
+      slot.querySelectorAll(".ht-pnl-tip").forEach(function (node) {
+        if (node !== keep && node.remove) node.remove();
+      });
+    }
+    if (keep) {
+      hide(keep);
+      if (host) floatCard(keep, host);
+      cardEl = keep;
+    }
+    if (slot) slot.hidden = true;
   }
 
   global.htPnlTooltip = {

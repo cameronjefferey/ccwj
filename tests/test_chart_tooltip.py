@@ -164,6 +164,37 @@ def test_sale_with_no_lot_does_not_swallow_a_later_buy():
     assert all(f["date"].year == 2026 for f in book.get(later[0]["id"])["fills"])
 
 
+def test_a_split_keeps_the_later_sale_on_the_same_lot():
+    """101 shares, 3-for-1, then a 300-share sale is still the same lot."""
+    book = classify_chart_book(
+        _normalize_fills(_trades([
+            (date(2026, 1, 1), "equity_buy", "Equity", "QQQ", 101, 10.0, -1010.0),
+            (date(2026, 3, 1), "equity_sell", "Equity", "QQQ", 300, 12.0, 3600.0),
+            (date(2026, 4, 1), "equity_sell", "Equity", "QQQ", 3, 12.0, 36.0),
+        ])),
+        splits=[(date(2026, 2, 1), 3.0)],
+    )
+    opened = book.by_date["2026-01-01"]["trades"]
+    assert len(opened) == 1
+    trade = book.get(opened[0]["id"])
+    assert trade["close_date"] == date(2026, 4, 1)
+    assert [f["date"] for f in trade["fills"]] == [
+        date(2026, 1, 1), date(2026, 3, 1), date(2026, 4, 1),
+    ]
+    assert sum(f["amount"] for f in trade["fills"]) == -1010.0 + 3600.0 + 36.0
+    assert book.by_date["2026-03-01"]["trades"][0]["id"] == opened[0]["id"]
+    assert book.by_date["2026-04-01"]["day"] is False
+
+
+def test_reinvestment_only_is_not_a_trade_button():
+    book = _book([
+        (date(2026, 5, 1), "dividend_reinvest", "Equity", "QQQ", 2, 11.0, -22.0),
+        (date(2026, 6, 1), "dividend_reinvest", "Equity", "QQQ", 1, 12.0, -12.0),
+    ])
+    assert book.trades == {}
+    assert book.by_date == {}
+
+
 def test_reinvested_shares_stay_on_the_open_lot():
     book = _book([
         (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 100, 10.0, -1000.0),
@@ -877,6 +908,163 @@ if (hoverOnly.children.some(function (c) { return c.className === "ht-pnl-tip-li
   throw new Error("hover card rendered buttons");
 }
 if (textOf(hoverOnly).indexOf("\u2212$40") < 0) throw new Error("hover card dropped the change");
+""",
+            str(script),
+        ],
+        check=True,
+    )
+
+
+def test_moving_the_pin_reuses_one_card_and_unpin_empties_the_slot():
+    """Pin A, then B: the band holds one card, and unpin leaves it empty."""
+    script = ROOT / "app/static/js/pnl-tooltip.js"
+    subprocess.run(
+        [
+            "node",
+            "-e",
+            r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function hasClass(el, name) {
+  return String(el.className || "").split(/\s+/).indexOf(name) >= 0;
+}
+function matches(el, sel) {
+  if (sel === ".ht-pnl-tip") return hasClass(el, "ht-pnl-tip");
+  if (sel === ".ht-pnl-tip.is-pinned") {
+    return hasClass(el, "ht-pnl-tip") && hasClass(el, "is-pinned");
+  }
+  return false;
+}
+
+function walk(el, sel, out) {
+  (el.children || []).forEach(function (child) {
+    if (matches(child, sel)) out.push(child);
+    walk(child, sel, out);
+  });
+}
+
+function node() {
+  return {
+    children: [],
+    style: {},
+    className: "",
+    hidden: false,
+    textContent: "",
+    parentNode: null,
+    isConnected: true,
+    _ls: {},
+    appendChild(child) {
+      if (child.parentNode && child.parentNode.children) {
+        var i = child.parentNode.children.indexOf(child);
+        if (i >= 0) child.parentNode.children.splice(i, 1);
+      }
+      child.parentNode = this;
+      child.isConnected = true;
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.forEach(function (child) { child.parentNode = null; });
+      this.children = [];
+    },
+    setAttribute(name) { if (name === "hidden") this.hidden = true; },
+    removeAttribute(name) { if (name === "hidden") this.hidden = false; },
+    addEventListener(type, fn) {
+      (this._ls[type] = this._ls[type] || []).push(fn);
+    },
+    remove() {
+      if (this.parentNode && this.parentNode.children) {
+        var i = this.parentNode.children.indexOf(this);
+        if (i >= 0) this.parentNode.children.splice(i, 1);
+      }
+      this.parentNode = null;
+      this.isConnected = false;
+    },
+    querySelector(sel) {
+      var found = [];
+      walk(this, sel, found);
+      return found[0] || null;
+    },
+    querySelectorAll(sel) {
+      var found = [];
+      walk(this, sel, found);
+      return found;
+    }
+  };
+}
+
+function textOf(n) {
+  if (!n) return "";
+  if (n.children && n.children.length) return n.children.map(textOf).join("");
+  return n.textContent == null ? "" : String(n.textContent);
+}
+
+const body = node();
+const host = node();
+const canvas = node();
+const slot = node();
+slot.id = "pnl-pin-slot";
+slot.hidden = true;
+body.appendChild(host);
+host.appendChild(canvas);
+body.appendChild(slot);
+
+global.window = {};
+global.document = {
+  documentElement: node(),
+  body: body,
+  createElement: node,
+  createTextNode(text) { return { textContent: text, children: [] }; },
+  getElementById(id) {
+    var found = [];
+    (function scan(el) {
+      if (el.id === id) found.push(el);
+      (el.children || []).forEach(scan);
+    })(body);
+    return found[0] || null;
+  },
+  querySelector(sel) {
+    var found = [];
+    walk(body, sel, found);
+    return found[0] || null;
+  },
+  querySelectorAll(sel) {
+    var found = [];
+    walk(body, sel, found);
+    return found;
+  }
+};
+global.getComputedStyle = function () {
+  return { position: "relative", getPropertyValue: function () { return ""; } };
+};
+global.clearTimeout = function () {};
+
+vm.runInThisContext(fs.readFileSync(process.argv[1], "utf8"));
+const chart = { canvas: canvas };
+function model(when, day) {
+  return {
+    when: when,
+    tips: [],
+    total: 10,
+    change: 1,
+    links: { day: "/position/QQQ?day=" + day, trades: [{ href: "/t", text: "See this trade" }], more: null }
+  };
+}
+window.htPnlTooltip.pin(chart, model("May 2", "2026-05-02"), { x: 10, y: 10 });
+window.htPnlTooltip.pin(chart, model("May 8", "2026-05-08"), { x: 40, y: 10 });
+const cards = slot.querySelectorAll(".ht-pnl-tip");
+if (cards.length !== 1) throw new Error("slot held " + cards.length + " cards");
+const shown = textOf(cards[0]);
+if (shown.indexOf("May 8") < 0) throw new Error("card is not May 8: " + shown);
+if (shown.indexOf("May 2") >= 0) throw new Error("old card text stayed: " + shown);
+const everywhere = document.querySelectorAll(".ht-pnl-tip");
+if (everywhere.length !== 1) throw new Error("document held " + everywhere.length + " cards");
+window.htPnlTooltip.unpin(chart);
+if (slot.querySelectorAll(".ht-pnl-tip").length !== 0) {
+  throw new Error("unpin left a card in the slot");
+}
+if (!slot.hidden) throw new Error("unpin left the slot open");
 """,
             str(script),
         ],

@@ -304,8 +304,33 @@
         pointer-events: auto;
         z-index: 8;
     }
-    .pnl-pin-slot { margin-top: .65rem; }
+    .pnl-pin-slot { margin-top: .5rem; }
     .pnl-pin-slot[hidden] { display: none !important; }
+    .pnl-html-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: .35rem .85rem;
+        margin-top: .45rem;
+    }
+    .pnl-legend-item {
+        display: inline-flex;
+        align-items: center;
+        gap: .35rem;
+        background: none;
+        border: 0;
+        padding: 0;
+        color: var(--ht-muted, #8a97b1);
+        font-size: .75rem;
+        font-family: inherit;
+        cursor: pointer;
+    }
+    .pnl-legend-item.is-hidden { opacity: .4; text-decoration: line-through; }
+    .pnl-legend-swatch {
+        width: 12px;
+        height: 3px;
+        border-radius: 2px;
+        background: currentColor;
+    }
     .pnl-pin-slot .ht-pnl-tip {
         position: relative;
         left: auto;
@@ -1321,6 +1346,7 @@
         <canvas id="pnlChart"></canvas>
     </div>
     <div id="pnl-pin-slot" class="pnl-pin-slot" hidden></div>
+    <div id="pnl-legend" class="pnl-html-legend"></div>
     <p class="text-muted small mb-0 mt-2">
         Tap a point to pin that day&rsquo;s value. From the card, open that day or a trade that runs longer than a day.
         {% if story_days %}A day in the review still highlights its dot here.{% endif %}
@@ -2700,6 +2726,29 @@
             }];
             pnlChart.update();
         }
+        function revealPin(pointY) {
+            var slot = document.getElementById('pnl-pin-slot');
+            var canvas = pnlChart && pnlChart.canvas;
+            if (!slot || slot.hidden || !canvas) return;
+            var band = slot.getBoundingClientRect();
+            var plot = canvas.getBoundingClientRect();
+            var floor = window.innerHeight - 12;
+            var fab = document.querySelector('.ht-feedback-fab');
+            if (fab) {
+                var shown = window.getComputedStyle(fab);
+                var fabBox = fab.getBoundingClientRect();
+                if (shown.display !== 'none' && shown.visibility !== 'hidden'
+                    && fabBox.height > 0 && fabBox.top < floor) {
+                    floor = fabBox.top - 8;
+                }
+            }
+            var overflow = band.bottom - floor;
+            if (overflow <= 0) return;
+            var pointTop = plot.top + (pointY || 0);
+            var maxScroll = Math.max(0, pointTop - 64);
+            var delta = Math.min(overflow, maxScroll);
+            if (delta > 1) window.scrollBy({ top: delta, behavior: 'smooth' });
+        }
         function clearSelected() {
             if (selectionIndex == null || !pnlChart) return;
             if (!pnlChart.data.datasets[selectionIndex].data.length) return;
@@ -2736,8 +2785,40 @@
             var pt = meta.data[best];
             return { iso: labels[best], x: pt.x, y: pt.y };
         }
+        function renderPnlLegend(chart) {
+            var box = document.getElementById('pnl-legend');
+            var gen = chart.options.plugins
+                && chart.options.plugins.legend
+                && chart.options.plugins.legend.labels
+                && chart.options.plugins.legend.labels.generateLabels;
+            if (!box || !gen) return;
+            var items = gen(chart);
+            box.replaceChildren();
+            items.forEach(function (item) {
+                var btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'pnl-legend-item' + (item.hidden ? ' is-hidden' : '');
+                var swatch = document.createElement('span');
+                swatch.className = 'pnl-legend-swatch';
+                swatch.style.background = item.strokeStyle || item.fillStyle || '#5b8cff';
+                var words = document.createElement('span');
+                words.textContent = item.text;
+                btn.appendChild(swatch);
+                btn.appendChild(words);
+                btn.addEventListener('click', function () {
+                    var shown = chart.isDatasetVisible(item.datasetIndex);
+                    chart.setDatasetVisibility(item.datasetIndex, !shown);
+                    chart.update();
+                });
+                box.appendChild(btn);
+            });
+        }
         var pnlChart = new Chart(document.getElementById('pnlChart'), {
             type: 'line',
+            plugins: [{
+                id: 'pnlHtmlLegend',
+                afterUpdate: function (chart) { renderPnlLegend(chart); }
+            }],
             data: {
                 labels: chartData.dates,
                 datasets: [
@@ -2872,6 +2953,7 @@
                         y: hit.y
                     });
                     markSelected(iso);
+                    requestAnimationFrame(function () { revealPin(hit.y); });
                     try {
                         var here = new URL(window.location.href);
                         if (here.hash !== '#pnl-chart') {
@@ -2882,7 +2964,9 @@
                 },
                 plugins: {
                     legend: {
-                        // Bottom keeps the swatches off the plot. A top
+                        // Drawn under the pin band, not inside the canvas,
+                        // so the band sits directly under the plot.
+                        display: false,
                         // legend with wide line swatches wrapped into the
                         // series on names with several non-zero lines.
                         position: 'bottom',

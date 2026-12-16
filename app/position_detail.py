@@ -2660,6 +2660,7 @@ def _render_position_focus(
     trades_df=None,
     unavailable=False,
     label_map=None,
+    splits_df=None,
 ):
     """One day, or one trade, with a link back to the chart.
 
@@ -2668,7 +2669,7 @@ def _render_position_focus(
     """
     from app.chart_links import classify_chart_book, series_change
     from app.chart_tooltip import format_day_change, format_tip_date
-    from app.position_story import _normalize_fills, _raw_event
+    from app.position_story import _normalize_fills, _normalize_splits, _raw_event
 
     focus = focus or {}
     kind = focus.get("kind")
@@ -2702,7 +2703,11 @@ def _render_position_focus(
             label_map = _tenant_label_map_for_user(getattr(current_user, "id", None))
         except Exception:
             label_map = {}
-    book = classify_chart_book(_normalize_fills(trades_df), label_map=label_map)
+    book = classify_chart_book(
+        _normalize_fills(trades_df),
+        label_map=label_map,
+        splits=_normalize_splits(splits_df),
+    )
     if kind == "day":
         day = focus["day"]
         iso = day.isoformat()
@@ -4511,6 +4516,7 @@ def position_detail(symbol):
             chart_data=chart_data,
             trades_df=trades_df,
             label_map=_tenant_label_map,
+            splits_df=splits_df,
         )
     _show_all = request.args.get("show") == "all"
     trade_outcomes, legs_hidden = _limited_rows(

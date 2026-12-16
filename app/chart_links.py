@@ -79,13 +79,15 @@ def series_change(dates, totals, iso):
     return current - previous
 
 
-def classify_chart_book(fills, label_map=None):
+def classify_chart_book(fills, label_map=None, splits=None):
     """Group normalized fills into day-trades and multi-day trades.
 
     ``fills`` are the story engine's normalized rows (``occ``,
     ``same_day_expiry``, ``state_key``). ``label_map`` is the same
-    ``{tenant_id: nickname}`` map the review uses. Returns a
-    :class:`ChartBook`.
+    ``{tenant_id: nickname}`` map the review uses. ``splits`` is
+    ``[(date, ratio)]`` from the same split events the review applies
+    to running shares (a 3-for-1 is ``3.0``), applied before that day's
+    fills. Returns a :class:`ChartBook`.
     """
     book = ChartBook()
     rows = [f for f in (fills or []) if isinstance(f, dict) and f.get("date")]
@@ -100,32 +102,53 @@ def classify_chart_book(fills, label_map=None):
     eq_state = {}
     share_flow = {}
     day_only = set()
-
+    splits_by_day = {}
+    for item in splits or []:
+        if not item or len(item) < 2 or not item[0] or not item[1]:
+            continue
+        splits_by_day.setdefault(item[0], []).append(item[1])
+    by_day = {}
     for fill in rows:
-        action = fill.get("action") or ""
-        tenant = fill.get("state_key") or ""
-        if fill.get("is_option"):
-            key = (tenant, fill.get("trade_symbol") or fill.get("description") or "")
-            state = opt_state.setdefault(key, {"net": 0.0, "ep": None})
-            delta = _option_delta(action, fill.get("quantity"))
-            if delta is None:
+        by_day.setdefault(fill["date"], []).append(fill)
+
+    for day in sorted(set(by_day) | set(splits_by_day)):
+        for ratio in splits_by_day.get(day, []):
+            try:
+                factor = float(ratio)
+            except (TypeError, ValueError):
                 continue
-            _apply(state, delta, fill, "o", key[1], episodes, label_map)
-            continue
-        if action not in _EQ_PLUS and action not in _EQ_SELL and action not in _EQ_SHORT:
-            continue
-        state = eq_state.setdefault(tenant, {"shares": 0.0, "ep": None})
-        _apply_shares(state, fill, episodes, day_only, label_map)
-        if action == "dividend_reinvest":
-            continue
-        qty = abs(float(fill.get("quantity") or 0))
-        flow = share_flow.setdefault((tenant, fill["date"]), {"buy": 0.0, "sell": 0.0})
-        if action == "equity_buy":
-            flow["buy"] += qty
-        elif action in _EQ_SELL or action in _EQ_SHORT:
-            flow["sell"] += qty
+            if factor <= 0 or abs(factor - 1.0) <= 1e-9:
+                continue
+            for state in eq_state.values():
+                if abs(state["shares"]) > _EPS:
+                    state["shares"] *= factor
+        for fill in by_day.get(day, []):
+            action = fill.get("action") or ""
+            tenant = fill.get("state_key") or ""
+            if fill.get("is_option"):
+                key = (tenant, fill.get("trade_symbol") or fill.get("description") or "")
+                state = opt_state.setdefault(key, {"net": 0.0, "ep": None})
+                delta = _option_delta(action, fill.get("quantity"))
+                if delta is None:
+                    continue
+                _apply(state, delta, fill, "o", key[1], episodes, label_map)
+                continue
+            if action not in _EQ_PLUS and action not in _EQ_SELL and action not in _EQ_SHORT:
+                continue
+            state = eq_state.setdefault(tenant, {"shares": 0.0, "ep": None})
+            _apply_shares(state, fill, episodes, day_only, label_map)
+            if action == "dividend_reinvest":
+                continue
+            qty = abs(float(fill.get("quantity") or 0))
+            flow = share_flow.setdefault((tenant, fill["date"]), {"buy": 0.0, "sell": 0.0})
+            if action == "equity_buy":
+                flow["buy"] += qty
+            elif action in _EQ_SELL or action in _EQ_SHORT:
+                flow["sell"] += qty
 
     for ep in episodes:
+        if _reinvest_only(ep):
+            continue
         # Held overnight, or still open. A same-day round trip is a day
         # trade even when the option's expiry is later. A 0DTE whose
         # expiry line posts the next session was not held overnight.
@@ -190,6 +213,14 @@ def attach_chart_links(markers, book):
         info = book.marker(marker.get("d")) if book is not None else {"day": False, "trades": []}
         marker["day"] = info["day"]
         marker["trades"] = info["trades"]
+
+
+def _reinvest_only(ep):
+    """A lot that was never bought or sold is not a trade button."""
+    fills = (ep or {}).get("fills") or []
+    return bool(fills) and all(
+        (f.get("action") == "dividend_reinvest") for f in fills
+    )
 
 
 def _apply_shares(state, fill, episodes, day_only, label_map):

@@ -129,6 +129,13 @@ def test_chart_caption_describes_the_pin_and_keeps_the_chart_anchor():
     assert "jump to that day in the review" not in PAGE
     assert "Tap a point to pin" in PAGE
     assert 'id="pnl-chart"' in PAGE
+    slot = PAGE.find('id="pnl-pin-slot"')
+    legend = PAGE.find('id="pnl-legend"')
+    caption = PAGE.find("Tap a point to pin")
+    assert 0 < slot < legend < caption
+    assert "display: false" in PAGE
+    focus = (ROOT / "app/templates/position_focus.html").read_text()
+    assert "body:has(.focus-page) .ht-feedback-fab { display: none; }" in focus
     assert "var TRADE_CAP = 3" in PAGE
     assert '"+" + extra + " more"' in PAGE
     assert "story-flash" not in PAGE

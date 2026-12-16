@@ -8,11 +8,10 @@
         padding: 1rem 1rem 7rem;
         color: var(--ht-ink, #e8edf7);
     }
-    @media (max-width: 991.98px) {
-        /* The feedback button sits on the left and covers a status
-           word such as Expired when that row is the last thing on screen. */
-        .focus-page { padding-bottom: 8.5rem; }
-    }
+    /* The floating feedback button covers the last row's status
+       (Expired, Bought to close) in the first viewport. This page is a
+       short drill-in; feedback stays on the position page. */
+    body:has(.focus-page) .ht-feedback-fab { display: none; }
     .focus-back {
         display: inline-flex;
         align-items: center;
