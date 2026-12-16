@@ -2655,8 +2655,10 @@ def _mask_focus_account(trade):
 def _equity_held_by_key(current_df):
     """Shares still on the snapshot, keyed like chart trade state.
 
-    An empty frame means the snapshot was loaded and nothing is held.
-    Callers that have not loaded it should pass ``held=None`` instead.
+    An empty frame means the snapshot loaded and nothing is held.
+    ``None`` means the snapshot was not loaded. Callers must not turn a
+    failed read into an empty frame before this function: that would
+    close a fractional lot as if the broker had reported zero shares.
     """
     held = {}
     if current_df is None or getattr(current_df, "empty", True):
@@ -2774,7 +2776,15 @@ def _render_position_focus(
     ctx["title"] = f"{symbol} · {heading}"
     groups = []
     index = {}
-    for fill in trade.get("fills") or []:
+    # History order, not the order used to apply a large same-day sell.
+    shown_fills = sorted(
+        trade.get("fills") or [],
+        key=lambda fill: (
+            fill.get("date") or date.min,
+            fill.get("uid") if fill.get("uid") is not None else 0,
+        ),
+    )
+    for fill in shown_fills:
         day = fill.get("date")
         iso = day.isoformat() if hasattr(day, "isoformat") else str(day)[:10]
         bucket = index.get(iso)
@@ -2860,7 +2870,8 @@ def position_detail(symbol):
         _rest = {
             k: v for k, v in _pos_queries.items() if k not in _POSITION_PROBE_KEYS
         }
-        dfs = _bq_parallel(client, _probe)
+        _snapshot_errors = []
+        dfs = _bq_parallel(client, _probe, errors=_snapshot_errors)
 
         def _frame_empty(frame):
             return frame is None or getattr(frame, "empty", True)
@@ -2869,10 +2880,16 @@ def position_detail(symbol):
             for key in _rest:
                 dfs[key] = pd.DataFrame()
         elif _rest:
-            dfs.update(_bq_parallel(client, _rest))
+            dfs.update(_bq_parallel(client, _rest, errors=_snapshot_errors))
         summary_df = dfs["summary"]
         trades_df = dfs["trades"]
         current_df = dfs["current"]
+        # A failed snapshot read is an empty frame, same as a closed
+        # position. Keep those apart: only a loaded snapshot may say
+        # that nothing is held.
+        _snapshot_loaded = (
+            current_df is not None and "current" not in _snapshot_errors
+        )
         closed_legs_df = dfs["closed_legs"]
         closed_equity_df = dfs["closed_equity"]
         matrix_df = dfs["matrix"]
@@ -3221,6 +3238,11 @@ def position_detail(symbol):
     # filter empties current_df — the run is the whole share cycle, and the
     # open lot still needs today's price.
     covered_call_current = current_df.copy() if current_df is not None else pd.DataFrame()
+    # None when the snapshot query failed. An empty loaded frame means
+    # the broker is holding no shares.
+    _held_shares = (
+        _equity_held_by_key(covered_call_current) if _snapshot_loaded else None
+    )
 
     # Apply leg filter to trades
     if leg_param and "trade_date" in trades_df.columns and _leg_ranges:
@@ -4383,7 +4405,7 @@ def position_detail(symbol):
                 seed_trades_df=story_seed_trades,
                 exit_notes=_exit_notes,
                 label_map=_tenant_label_map,
-                held=_equity_held_by_key(covered_call_current),
+                held=_held_shares,
             )
             attach_realized_pnl(
                 story_days,
@@ -4545,7 +4567,7 @@ def position_detail(symbol):
             trades_df=trades_df,
             label_map=_tenant_label_map,
             splits_df=splits_df,
-            held=_equity_held_by_key(covered_call_current),
+            held=_held_shares,
         )
     _show_all = request.args.get("show") == "all"
     trade_outcomes, legs_hidden = _limited_rows(

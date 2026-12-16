@@ -2724,6 +2724,12 @@
             pinnedAt = 0;
             clearSelected();
             if (window.htPnlTooltip && pnlChart) window.htPnlTooltip.unpin(pnlChart);
+            var slot = document.getElementById('pnl-pin-slot');
+            if (slot) {
+                slot.style.maxHeight = '';
+                slot.style.overflowY = '';
+            }
+            clampChartBelowBars();
         }
         function markSelected(iso) {
             if (selectionIndex == null || !pnlChart) return;
@@ -2755,33 +2761,68 @@
             }
             return cover > 1 ? cover : 64;
         }
-        function revealPin(pointY) {
-            var slot = document.getElementById('pnl-pin-slot');
-            var canvas = pnlChart && pnlChart.canvas;
-            if (!slot || slot.hidden || !canvas) return;
-            var band = slot.getBoundingClientRect();
-            var plot = canvas.getBoundingClientRect();
+        function bandFloor() {
             var floor = window.innerHeight - 12;
             var fab = document.querySelector('.ht-feedback-fab');
-            if (fab) {
-                var shown = window.getComputedStyle(fab);
-                var fabBox = fab.getBoundingClientRect();
-                if (shown.display !== 'none' && shown.visibility !== 'hidden'
-                    && fabBox.height > 0 && fabBox.top < floor) {
-                    floor = fabBox.top - 8;
+            if (!fab) return floor;
+            var shown = window.getComputedStyle(fab);
+            var fabBox = fab.getBoundingClientRect();
+            if (shown.display !== 'none' && shown.visibility !== 'hidden'
+                && fabBox.height > 0 && fabBox.top < floor) {
+                floor = fabBox.top - 8;
+            }
+            return floor;
+        }
+        function clampChartBelowBars() {
+            // Every point lives inside the canvas. If the canvas top is
+            // below the sticky bars, no point can sit behind them.
+            // Scrolling the page up to fit the band is what parked the
+            // chart under the tabs, so this only scrolls the chart back
+            // down. It does not push the chart up.
+            var canvas = document.getElementById('pnlChart');
+            if (!canvas) return;
+            var box = canvas.getBoundingClientRect();
+            var inView = box.bottom > 0 && box.top < window.innerHeight;
+            if (!inView) return;
+            var minTop = Math.ceil(stickyCover()) + 9;
+            if (box.top < minTop) window.scrollBy(0, box.top - minTop);
+        }
+        function fitBand() {
+            var slot = document.getElementById('pnl-pin-slot');
+            if (!slot) return;
+            if (slot.hidden) {
+                slot.style.maxHeight = '';
+                slot.style.overflowY = '';
+                return;
+            }
+            var floor = bandFloor();
+            var top = slot.getBoundingClientRect().top;
+            var available = Math.floor(floor - top);
+            if (available > 0 && slot.scrollHeight > available + 1) {
+                slot.style.maxHeight = available + 'px';
+                slot.style.overflowY = 'auto';
+            } else {
+                slot.style.maxHeight = '';
+                slot.style.overflowY = '';
+            }
+        }
+        function revealPin() {
+            clampChartBelowBars();
+            var slot = document.getElementById('pnl-pin-slot');
+            var canvas = document.getElementById('pnlChart');
+            if (slot && !slot.hidden && canvas) {
+                var floor = bandFloor();
+                var minTop = Math.ceil(stickyCover()) + 9;
+                var band = slot.getBoundingClientRect();
+                var chart = canvas.getBoundingClientRect();
+                var overflow = band.bottom - floor;
+                if (overflow > 1) {
+                    var room = Math.max(0, chart.top - minTop);
+                    var delta = Math.min(overflow, room);
+                    if (delta > 1) window.scrollBy(0, delta);
                 }
             }
-            var pointTop = plot.top + (pointY || 0);
-            var minTop = stickyCover() + 8;
-            // Negative when the point is already behind the bars (a
-            // scroll-into-view can park the peak under the tab strip).
-            var adjust = pointTop < minTop ? pointTop - minTop : 0;
-            var overflow = (band.bottom + adjust) - floor;
-            if (overflow > 0) {
-                var room = Math.max(0, pointTop + adjust - minTop);
-                adjust += Math.min(overflow, room);
-            }
-            if (Math.abs(adjust) > 1) window.scrollBy({ top: adjust, behavior: 'smooth' });
+            fitBand();
         }
         function clearSelected() {
             if (selectionIndex == null || !pnlChart) return;
@@ -2987,7 +3028,7 @@
                         y: hit.y
                     });
                     markSelected(iso);
-                    requestAnimationFrame(function () { revealPin(hit.y); });
+                    requestAnimationFrame(function () { revealPin(); });
                     try {
                         var here = new URL(window.location.href);
                         if (here.hash !== '#pnl-chart') {

@@ -135,7 +135,9 @@ def test_chart_caption_describes_the_pin_and_keeps_the_chart_anchor():
     assert 0 < slot < legend < caption
     assert "display: false" in PAGE
     assert "function stickyCover()" in PAGE
-    assert "var minTop = stickyCover() + 8" in PAGE
+    assert "Math.ceil(stickyCover()) + 9" in PAGE
+    assert "clampChartBelowBars" in PAGE
+    assert "fitBand" in PAGE
     assert "padding-left: 4rem" in PAGE
     focus = (ROOT / "app/templates/position_focus.html").read_text()
     assert "body:has(.focus-page) .ht-feedback-fab { display: none; }" in focus
@@ -194,6 +196,41 @@ def test_quiet_date_shows_the_change_and_no_trades():
     assert "No trades on this date." in html
     assert "−$20" in html or "-$20" in html
     assert "Sold the $480 call" not in html
+
+
+def test_trade_page_lists_fills_in_history_order():
+    """A later 35-share buy stays after the 17-share buy that preceded it.
+
+    Same-day sells are applied smallest-first so a large sell cannot drop
+    a smaller one. The page still lists the fills in the order they were
+    read, not that allocation order.
+    """
+    from app.chart_links import classify_chart_book, parse_chart_focus
+    from app.position_story import _normalize_fills
+
+    frame = pd.DataFrame([
+        {
+            "trade_date": date(2026, 5, 1), "action": "equity_buy",
+            "instrument_type": "Equity", "trade_symbol": "SCHG",
+            "quantity": qty, "price": 10.0, "amount": -10.0 * qty,
+            "account": "Demo Account", "tenant_id": "demo:demo-account",
+            "description": "",
+        }
+        for qty in (17, 35)
+    ] + [
+        {
+            "trade_date": date(2026, 6, 1), "action": "equity_sell",
+            "instrument_type": "Equity", "trade_symbol": "SCHG",
+            "quantity": qty, "price": 12.0, "amount": 12.0 * qty,
+            "account": "Demo Account", "tenant_id": "demo:demo-account",
+            "description": "",
+        }
+        for qty in (40, 12)
+    ])
+    book = classify_chart_book(_normalize_fills(frame))
+    trade_id = book.by_date["2026-05-01"]["trades"][0]["id"]
+    html = _render(parse_chart_focus({"trade": trade_id}), trades_df=frame)
+    assert html.find("17 sh") < html.find("35 sh") < html.find("40 sh") < html.find("12 sh")
 
 
 def test_trade_view_is_that_contract_and_an_unknown_id_is_friendly():

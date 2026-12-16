@@ -205,6 +205,24 @@ def test_split_rounding_leftover_closes_when_nothing_is_held():
     open_trade = still.get(still.by_date["2026-07-26"]["trades"][0]["id"])
     assert open_trade["close_date"] is None
     assert "open" in open_trade["label"]
+    missing = classify_chart_book(
+        fills, splits=[(date(2026, 8, 1), 3.0)], held=None,
+    )
+    assert missing.get(missing.by_date["2026-07-26"]["trades"][0]["id"])["close_date"] is None
+
+
+def test_a_leftover_of_one_share_or_more_stays_open():
+    """Two shares is under one percent of a 200-share lot, and still open."""
+    book = classify_chart_book(
+        _normalize_fills(_trades([
+            (date(2026, 1, 1), "equity_buy", "Equity", "QQQ", 200, 10.0, -2000.0),
+            (date(2026, 2, 1), "equity_sell", "Equity", "QQQ", 198, 12.0, 2376.0),
+        ])),
+        held={"Schwab": 0},
+    )
+    trade = book.get(book.by_date["2026-01-01"]["trades"][0]["id"])
+    assert trade["close_date"] is None
+    assert "open" in trade["label"]
 
 
 def test_a_large_same_day_sell_does_not_drop_the_smaller_one():

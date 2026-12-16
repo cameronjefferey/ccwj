@@ -139,7 +139,6 @@ def classify_chart_book(fills, label_map=None, splits=None, held=None):
             for state in eq_state.values():
                 if abs(state["shares"]) > _EPS:
                     state["shares"] *= factor
-                    _note_peak(state)
         for fill in _small_sells_first(by_day.get(day, [])):
             action = fill.get("action") or ""
             tenant = fill.get("state_key") or ""
@@ -284,21 +283,16 @@ def _small_sells_first(fills):
     return out
 
 
-def _note_peak(state):
-    ep = state.get("ep")
-    if ep is None:
-        return
-    ep["peak"] = max(float(ep.get("peak") or 0), abs(state["shares"]))
-
-
 def _close_split_dust(eq_state, held):
     """A fractional share left by split rounding is not an open lot.
 
     ``100.8926 × 3`` is ``302.68``. The broker can post the sale as a
     whole-share count and leave a fraction under one share in the running
     count, so the trade stays ``–open`` after the warehouse session has
-    closed. When that leftover is under one share, or under one percent
-    of the lot, and the snapshot holds nothing, the last sale closed it.
+    closed. Only a leftover under one share closes, and only when the
+    snapshot loaded and holds nothing. A failed snapshot is ``held is
+    None`` and does not close the lot. A leftover of a whole share or
+    more stays open even when it is a small percent of the peak.
     """
     if held is None:
         return
@@ -307,10 +301,7 @@ def _close_split_dust(eq_state, held):
         if ep is None or ep.get("close") is not None:
             continue
         left = abs(state["shares"])
-        if left <= _EPS:
-            continue
-        peak = max(float(ep.get("peak") or 0), left)
-        if not (left < 1.0 or left < 0.01 * peak):
+        if left <= _EPS or left >= 1.0:
             continue
         try:
             still = abs(float(held.get(key, 0) or 0))
@@ -394,7 +385,6 @@ def _apply_shares(state, fill, episodes, day_only, label_map):
         return
     ep["fills"].append(fill)
     state["shares"] = after
-    _note_peak(state)
     if abs(state["shares"]) <= _EPS:
         state["shares"] = 0.0
         ep["close"] = fill["date"]

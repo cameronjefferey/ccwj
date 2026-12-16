@@ -83,11 +83,16 @@ from urllib.parse import quote_plus
 _log = logging.getLogger(__name__)
 
 
-def _bq_parallel(client, queries):
+def _bq_parallel(client, queries, errors=None):
     """Run multiple BigQuery queries in parallel and return results dict.
 
     queries: dict of {name: sql_string} or {name: (sql_string, job_config)}
     Returns: dict of {name: DataFrame}
+
+    ``errors``, when passed, collects the names of queries that failed.
+    Those keys are still empty frames, the same as a successful empty read,
+    so a caller that must tell the two apart (a missing snapshot is not
+    "nothing held") checks this list.
 
     Resilience contract: a failure in ONE query must not blank the entire
     page. Pre-fix, a SQL typo in the Daily Review "attribution" query
@@ -127,6 +132,8 @@ def _bq_parallel(client, queries):
             name, df, exc = f.result()
             results[name] = df
             if exc is not None:
+                if errors is not None:
+                    errors.append(name)
                 try:
                     from flask import current_app
                     current_app.logger.error(
