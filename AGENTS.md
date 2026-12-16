@@ -2115,11 +2115,14 @@ width, wrap the rendered HTML in a 390px iframe and screenshot that.
   bar; and, when at least two early exits were graded, an early-exit
   callout (`symbol_execution_callout`). The day-by-day review stays
   collapsed behind "Show the day-by-day review".
-  Chart↔review choreography is CLICK-driven (deliberate act, not hover
-  strobe): clicking a chart dot opens the review and scrolls/flashes its
-  day; clicking a review day pops the dot's tooltip on the chart (click
-  again to put it away). Leg-filter aware. Pinned by
-  `tests/test_position_story.py`. COPY REGISTER: all user-facing copy is
+  Chart↔review choreography: tapping a chart point pins the value card
+  (date, running total, that day's change) and does not open or scroll
+  the review. The card links to `/position/<symbol>?day=` for a same-day
+  trade and `?trade=` for a trade that runs longer than one day. The
+  phone back button returns to `#pnl-chart`. Clicking a review day still
+  pops that day's dot on the chart (click again to put it away).
+  Leg-filter aware. Pinned by `tests/test_position_story.py` and
+  `tests/test_position_focus.py`. COPY REGISTER: all user-facing copy is
   deliberately professional/buttoned-up (Aug 2026 revision) — no
   book/story/chapter metaphors; "trade days", "positions", factual
   sentences. Keep new sentences in that register.

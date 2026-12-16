@@ -39,6 +39,7 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
+from app.chart_links import attach_chart_links, classify_chart_book
 from app.chart_tooltip import format_tip_date, present_tip
 from app.option_formatting import parse_occ as _parse_occ_symbol
 
@@ -2693,6 +2694,7 @@ def build_position_story(
     # the strings that actually render (header chip, card account line,
     # chart tooltip) so a re-sort cannot put the nickname back.
     layout_story_items(story_items, account_labels)
+    attach_chart_links(story_markers, classify_chart_book(fills))
     _mask_story_account_labels(story_items, story_markers, stats, label_tenants)
     _apply_closed_contract_tiles(stats, fills)
 
@@ -2754,6 +2756,11 @@ def _mask_story_account_labels(story_items, story_markers, stats, label_tenants)
                 tip["label"] = _rewrite(tip["label"])
             if tip.get("acct"):
                 tip["acct"] = _mask(tip["acct"])
+        for trade in marker.get("trades") or []:
+            if trade.get("label"):
+                trade["label"] = _rewrite(trade["label"])
+            if trade.get("acct"):
+                trade["acct"] = _mask(trade["acct"])
 
 
 # ── The mirror: "here's you, in this position" ───────────────────────────

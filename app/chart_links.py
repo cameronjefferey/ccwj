@@ -1,0 +1,321 @@
+"""Per-date links from a position chart point to one day or one trade.
+
+The day-by-day review stays a list of recent days. These links are how a
+chart point opens a single day, or one trade that runs longer than a day,
+including dates the review has not rendered.
+
+A day trade is an option opened on its expiry date, or shares bought and
+sold the same day. Anything opened and closed on different days, or still
+open, is its own trade. A date with neither shows the value only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import date
+
+_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_TRADE_RE = re.compile(r"^[0-9a-f]{16}$")
+_EPS = 1e-6
+_MONTHS = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+_FLAT_ACTIONS = frozenset({
+    "option_expired", "option_assigned", "option_exercised",
+})
+_OPT_PLUS = frozenset({"option_buy_to_open", "option_buy_to_close"})
+_OPT_MINUS = frozenset({"option_sell_to_open", "option_sell_to_close"})
+_EQ_PLUS = frozenset({"equity_buy"})
+_EQ_MINUS = frozenset({"equity_sell", "equity_sell_short"})
+
+
+def parse_chart_focus(args):
+    """``None`` when the position page should render as usual.
+
+    ``kind='bad'`` is a friendly miss (the date or id is not usable).
+    ``kind='day'`` / ``kind='trade'`` is the focused view.
+    """
+    if args is None:
+        return None
+    day = (args.get("day") or "").strip()
+    trade = (args.get("trade") or "").strip()
+    if not day and not trade:
+        return None
+    if day:
+        if not _DAY_RE.match(day):
+            return {"kind": "bad", "reason": "date"}
+        try:
+            parsed = date.fromisoformat(day)
+        except ValueError:
+            return {"kind": "bad", "reason": "date"}
+        return {"kind": "day", "day": parsed}
+    if not _TRADE_RE.match(trade):
+        return {"kind": "bad", "reason": "trade"}
+    return {"kind": "trade", "trade": trade}
+
+
+def series_change(dates, totals, iso):
+    """Running total on ``iso`` minus the previous point. None if ``iso`` is absent."""
+    if not dates or totals is None or not iso:
+        return None
+    try:
+        index = list(dates).index(iso)
+    except ValueError:
+        return None
+    if index >= len(totals):
+        return None
+    current = _num(totals[index])
+    if current is None:
+        return None
+    previous = 0.0
+    if index > 0:
+        earlier = _num(totals[index - 1])
+        if earlier is not None:
+            previous = earlier
+    return current - previous
+
+
+def classify_chart_book(fills):
+    """Group normalized fills into day-trades and multi-day trades.
+
+    ``fills`` are the story engine's normalized rows (``occ``,
+    ``same_day_expiry``, ``state_key``). Returns a :class:`ChartBook`.
+    """
+    book = ChartBook()
+    rows = [f for f in (fills or []) if isinstance(f, dict) and f.get("date")]
+    if not rows:
+        return book
+    rows.sort(key=lambda f: (f["date"], f.get("uid") or 0))
+    multi = len({f.get("state_key") or "" for f in rows if f.get("state_key")}) > 1
+
+    episodes = []
+    opt_state = {}
+    eq_state = {}
+    share_flow = {}
+
+    for fill in rows:
+        action = fill.get("action") or ""
+        tenant = fill.get("state_key") or ""
+        if fill.get("is_option"):
+            key = (tenant, fill.get("trade_symbol") or fill.get("description") or "")
+            state = opt_state.setdefault(key, {"net": 0.0, "ep": None})
+            delta = _option_delta(action, fill.get("quantity"))
+            if delta is None:
+                continue
+            _apply(state, delta, fill, "o", key[1], episodes)
+            continue
+        delta = _equity_delta(action, fill.get("quantity"))
+        if delta is None:
+            continue
+        state = eq_state.setdefault(tenant, {"net": 0.0, "ep": None})
+        _apply(state, delta, fill, "e", "shares", episodes)
+        qty = abs(float(fill.get("quantity") or 0))
+        flow = share_flow.setdefault((tenant, fill["date"]), {"buy": 0.0, "sell": 0.0})
+        if action in _EQ_PLUS:
+            flow["buy"] += qty
+        elif action in _EQ_MINUS:
+            flow["sell"] += qty
+
+    for ep in episodes:
+        one_day = ep["close"] is not None and ep["open"] == ep["close"]
+        day_trade = False
+        if ep["kind"] == "o" and ep["same_day_expiry"]:
+            day_trade = True
+        elif ep["kind"] == "e" and one_day:
+            day_trade = True
+        public = _public_trade(ep, multi=multi)
+        book.trades[public["id"]] = {
+            **public,
+            "fills": list(ep["fills"]),
+            "open_date": ep["open"],
+            "close_date": ep["close"],
+        }
+        if day_trade:
+            for fill in ep["fills"]:
+                slot = book._slot(fill["date"].isoformat())
+                slot["day"] = True
+            continue
+        seen = set()
+        for fill in ep["fills"]:
+            iso = fill["date"].isoformat()
+            if iso in seen:
+                continue
+            seen.add(iso)
+            book._slot(iso)["trades"].append(public)
+
+    for (_tenant, day), flow in share_flow.items():
+        if flow["buy"] > _EPS and flow["sell"] > _EPS:
+            book._slot(day.isoformat())["day"] = True
+
+    for slot in book.by_date.values():
+        slot["trades"].sort(key=lambda t: (t.get("label") or "", t.get("id") or ""))
+    return book
+
+
+class ChartBook:
+    def __init__(self):
+        self.by_date = {}
+        self.trades = {}
+
+    def _slot(self, iso):
+        return self.by_date.setdefault(iso, {"day": False, "trades": []})
+
+    def marker(self, iso):
+        row = self.by_date.get(iso) or {}
+        trades = []
+        for trade in row.get("trades") or []:
+            item = {"id": trade["id"], "label": trade["label"]}
+            if trade.get("acct"):
+                item["acct"] = trade["acct"]
+            trades.append(item)
+        return {"day": bool(row.get("day")), "trades": trades}
+
+    def get(self, trade_id):
+        return self.trades.get(trade_id)
+
+
+def attach_chart_links(markers, book):
+    """Stamp ``day`` and ``trades`` onto story markers. Other keys stay put."""
+    for marker in markers or []:
+        info = book.marker(marker.get("d")) if book is not None else {"day": False, "trades": []}
+        marker["day"] = info["day"]
+        marker["trades"] = info["trades"]
+
+
+def _apply(state, delta, fill, kind, key, episodes):
+    if delta == "flat":
+        ep = state["ep"]
+        if ep is not None:
+            ep["fills"].append(fill)
+            ep["close"] = fill["date"]
+            if fill.get("same_day_expiry"):
+                ep["same_day_expiry"] = True
+            state["ep"] = None
+        state["net"] = 0.0
+        return
+    before = state["net"]
+    ep = state["ep"]
+    if abs(before) <= _EPS and abs(before + delta) > _EPS:
+        ep = {
+            "kind": kind,
+            "key": key,
+            "tenant": fill.get("state_key") or "",
+            "account": (fill.get("account") or "").strip(),
+            "open": fill["date"],
+            "close": None,
+            "fills": [],
+            "same_day_expiry": False,
+            "occ": fill.get("occ") or {},
+        }
+        state["ep"] = ep
+        episodes.append(ep)
+    if ep is None:
+        state["net"] = before + delta
+        return
+    ep["fills"].append(fill)
+    if fill.get("same_day_expiry"):
+        ep["same_day_expiry"] = True
+    if not ep.get("occ") and fill.get("occ"):
+        ep["occ"] = fill["occ"]
+    if not ep.get("account"):
+        ep["account"] = (fill.get("account") or "").strip()
+    state["net"] = before + delta
+    if abs(state["net"]) <= _EPS:
+        state["net"] = 0.0
+        ep["close"] = fill["date"]
+        state["ep"] = None
+
+
+def _option_delta(action, quantity):
+    qty = abs(float(quantity or 0))
+    if action in _FLAT_ACTIONS:
+        return "flat"
+    if action in _OPT_PLUS:
+        return qty
+    if action in _OPT_MINUS:
+        return -qty
+    return None
+
+
+def _equity_delta(action, quantity):
+    qty = abs(float(quantity or 0))
+    if action in _EQ_PLUS:
+        return qty
+    if action in _EQ_MINUS:
+        return -qty
+    return None
+
+
+def _public_trade(ep, multi=False):
+    label = _trade_label(ep)
+    trade = {
+        "id": stable_trade_id(ep["kind"], ep["tenant"], ep["key"], ep["open"]),
+        "label": label,
+        "open": ep["open"].isoformat(),
+        "close": ep["close"].isoformat() if ep["close"] else None,
+        "kind": ep["kind"],
+    }
+    if multi and ep.get("account"):
+        trade["acct"] = ep["account"]
+    return trade
+
+
+def stable_trade_id(kind, tenant, key, open_day):
+    """16 hex chars. Same open, contract, and account always hash the same."""
+    raw = f"{kind}|{tenant or ''}|{key or ''}|{open_day.isoformat()}"
+    return hashlib.sha1(raw.encode()).hexdigest()[:16]
+
+
+def _trade_label(ep):
+    span = _span(ep["open"], ep["close"])
+    if ep["kind"] == "e":
+        return f"Shares · {span}"
+    occ = ep.get("occ") or {}
+    if occ:
+        side = "call" if occ.get("option_type") == "call" else "put"
+        strike = _strike(occ.get("strike"))
+        name = f"{strike} {side}"
+    else:
+        name = (ep.get("key") or "Option").strip() or "Option"
+    return f"{name} · {span}"
+
+
+def _span(open_day, close_day):
+    start = _short_day(open_day)
+    if close_day is None:
+        return f"{start}–open"
+    if close_day == open_day:
+        return start
+    end = _short_day(close_day)
+    if close_day.year != open_day.year:
+        start = f"{start}, {open_day.year}"
+        end = f"{end}, {close_day.year}"
+    return f"{start}–{end}"
+
+
+def _short_day(day):
+    return f"{_MONTHS[day.month - 1]} {day.day}"
+
+
+def _strike(strike):
+    try:
+        value = float(strike)
+    except (TypeError, ValueError):
+        return "Option"
+    if abs(value - round(value)) < 1e-6:
+        return f"${int(round(value)):,}"
+    return f"${value:,.2f}"
+
+
+def _num(value):
+    try:
+        if value is None:
+            return None
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:
+        return None
+    return number

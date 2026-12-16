@@ -2622,6 +2622,140 @@ def collapse_raw_trade_log(trades):
     return out
 
 
+def _chart_back_href(symbol):
+    """Position page, same account scope, scrolled to the chart."""
+    from app.routes import _scope_keep_kwargs
+
+    keep = dict(_scope_keep_kwargs() or {})
+    if (request.args.get("show") or "").strip() == "all":
+        keep["show"] = "all"
+    leg = (request.args.get("leg") or "").strip()
+    if leg:
+        keep["leg"] = leg[:200]
+    return url_for("position_detail", symbol=symbol, **keep) + "#pnl-chart"
+
+
+def _mask_focus_account(trade):
+    acct = (trade or {}).get("acct") or ""
+    if not acct:
+        return ""
+    try:
+        from app.privacy import privacy_mode_on, shown_account
+        if not privacy_mode_on():
+            return acct
+        tenant = None
+        fills = (trade or {}).get("fills") or []
+        if fills:
+            tenant = fills[0].get("state_key")
+        return shown_account(acct, tenant)
+    except Exception:
+        return acct
+
+
+def _render_position_focus(
+    symbol,
+    focus,
+    story_days=None,
+    chart_data=None,
+    trades_df=None,
+    unavailable=False,
+):
+    """One day, or one trade, with a link back to the chart.
+
+    Invalid dates and unknown ids render this page (200). They do not
+    raise. The position page's totals are not on this response.
+    """
+    from app.chart_links import classify_chart_book, series_change
+    from app.chart_tooltip import format_day_change, format_tip_date
+    from app.position_story import _normalize_fills, _raw_event
+
+    focus = focus or {}
+    kind = focus.get("kind")
+    back = _chart_back_href(symbol)
+    ctx = {
+        "title": symbol,
+        "symbol": symbol,
+        "back_href": back,
+        "kind": kind,
+        "heading": "",
+        "message": "",
+        "change": "",
+        "day_item": None,
+        "trade_days": [],
+        "net": None,
+        "net_label": "",
+    }
+    if unavailable:
+        ctx["message"] = "We couldn't load this position. Try again in a moment."
+        return make_response(render_template("position_focus.html", **ctx))
+    if kind == "bad":
+        if focus.get("reason") == "trade":
+            ctx["message"] = f"That trade link isn't one we can open for {symbol}."
+        else:
+            ctx["message"] = f"That date isn't one we can open for {symbol}."
+        return make_response(render_template("position_focus.html", **ctx))
+
+    book = classify_chart_book(_normalize_fills(trades_df))
+    if kind == "day":
+        day = focus["day"]
+        iso = day.isoformat()
+        when = format_tip_date(day) or iso
+        ctx["heading"] = when
+        ctx["title"] = f"{symbol} · {when}"
+        ctx["change"] = format_day_change(series_change(
+            (chart_data or {}).get("dates"),
+            (chart_data or {}).get("total"),
+            iso,
+        )) or ""
+        item = next(
+            (
+                row for row in (story_days or [])
+                if isinstance(row, dict)
+                and row.get("type") == "day"
+                and row.get("date_iso") == iso
+            ),
+            None,
+        )
+        ctx["day_item"] = item
+        if item is None and not ctx["change"]:
+            ctx["message"] = f"Nothing on {symbol} for {when}."
+        elif item is None:
+            ctx["message"] = "No trades on this date."
+        return make_response(render_template("position_focus.html", **ctx))
+
+    trade = book.get(focus.get("trade"))
+    if not trade:
+        ctx["message"] = f"That trade isn't on {symbol}."
+        return make_response(render_template("position_focus.html", **ctx))
+    acct = _mask_focus_account(trade)
+    heading = trade.get("label") or "Trade"
+    if acct:
+        heading = f"{heading} · {acct}"
+    ctx["heading"] = heading
+    ctx["title"] = f"{symbol} · {heading}"
+    groups = []
+    index = {}
+    for fill in trade.get("fills") or []:
+        day = fill.get("date")
+        iso = day.isoformat() if hasattr(day, "isoformat") else str(day)[:10]
+        bucket = index.get(iso)
+        if bucket is None:
+            bucket = {"iso": iso, "label": format_tip_date(day) or iso, "events": []}
+            index[iso] = bucket
+            groups.append(bucket)
+        bucket["events"].append(_raw_event(fill))
+    ctx["trade_days"] = groups
+    net = 0.0
+    for fill in trade.get("fills") or []:
+        try:
+            net += float(fill.get("amount") or 0)
+        except (TypeError, ValueError):
+            continue
+    ctx["net"] = round(net, 2)
+    ctx["net_label"] = "Cash so far" if not trade.get("close") else "Net"
+    return make_response(render_template("position_focus.html", **ctx))
+
+
 @app.route("/position/<symbol>")
 @login_required
 @limiter.limit("120 per minute; 2000 per hour")
@@ -2649,6 +2783,10 @@ def position_detail(symbol):
     # Canonical ticker. Queries bind it as @symbol; this name stays so the
     # rest of the page can pass the same string into helpers.
     safe_symbol = symbol
+    from app.chart_links import parse_chart_focus
+    focus = parse_chart_focus(request.args)
+    if focus and focus.get("kind") == "bad":
+        return _render_position_focus(symbol, focus)
 
     # `_tenant_sql_and` scopes by broker-stable `tenant_id`; `?account=`
     # maps to tenant_ids via `_tenants_for_scope`. Resolve that before
@@ -2723,6 +2861,8 @@ def position_detail(symbol):
         tabs_df = _df_normalize_account_column(tabs_df)
     except Exception as exc:
         app.logger.exception("position detail failed for %s", symbol)
+        if focus and focus.get("kind") in ("day", "trade"):
+            return _render_position_focus(symbol, focus, unavailable=True)
         return render_template(
             "position_detail.html",
             title=symbol,
@@ -4354,6 +4494,16 @@ def position_detail(symbol):
         app.logger.exception("all-in cost failed for %s", safe_symbol)
         all_in_costs = []
     _align_structure_names(strategy_rows, option_matrices)
+    if focus and focus.get("kind") in ("day", "trade"):
+        # Full story, before the 12-day review clip, so an older dot can
+        # open its own day. The position page itself is unchanged.
+        return _render_position_focus(
+            symbol,
+            focus,
+            story_days=story_days,
+            chart_data=chart_data,
+            trades_df=trades_df,
+        )
     _show_all = request.args.get("show") == "all"
     trade_outcomes, legs_hidden = _limited_rows(
         trade_outcomes, _LEGS_PAGE, _show_all)

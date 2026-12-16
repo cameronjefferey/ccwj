@@ -59,22 +59,35 @@
     return body;
   }
 
+  function formatChange(n) {
+    var w = wholeDollars(n);
+    if (w === null) return null;
+    if (w === 0) return "$0";
+    var body = "$" + Math.abs(w).toLocaleString("en-US");
+    return (w > 0 ? "+" : MINUS) + body;
+  }
+
   function clip(tips, showAll) {
     var list = (tips || []).filter(Boolean);
     if (showAll || list.length <= VISIBLE) return { shown: list, more: 0 };
     return { shown: list.slice(0, VISIBLE), more: list.length - VISIBLE };
   }
 
-  function markExpanded(el, on) {
+  function markClass(el, name, on) {
     if (!el) return;
     if (el.classList) {
-      el.classList.toggle("is-expanded", !!on);
+      el.classList.toggle(name, !!on);
       return;
     }
     var cls = String(el.className || "");
-    var has = /(^|\s)is-expanded(\s|$)/.test(cls);
-    if (on && !has) el.className = (cls + " is-expanded").trim();
-    if (!on && has) el.className = cls.replace(/\bis-expanded\b/g, "").replace(/\s+/g, " ").trim();
+    var re = new RegExp("(^|\\s)" + name + "(\\s|$)");
+    var has = re.test(cls);
+    if (on && !has) el.className = (cls + " " + name).trim();
+    if (!on && has) el.className = cls.replace(re, " ").replace(/\s+/g, " ").trim();
+  }
+
+  function markExpanded(el, on) {
+    markClass(el, "is-expanded", on);
   }
 
   function appendNumbers(parent, text) {
@@ -95,9 +108,18 @@
     if (last < raw.length) parent.appendChild(document.createTextNode(raw.slice(last)));
   }
 
+  function addLink(parent, href, text) {
+    var link = document.createElement("a");
+    link.className = "ht-pnl-tip-link";
+    link.href = href || "#";
+    link.textContent = text || "";
+    parent.appendChild(link);
+  }
+
   function fill(el, model) {
     el.replaceChildren();
     markExpanded(el, !!(model && model.expanded));
+    markClass(el, "is-pinned", !!(model && model.pinned));
     var colors = markerColors();
     var date = document.createElement("div");
     date.className = "ht-pnl-tip-date";
@@ -160,6 +182,19 @@
       el.appendChild(extra);
     }
 
+    if (model.change != null && isFinite(Number(model.change))) {
+      var change = document.createElement("div");
+      change.className = "ht-pnl-tip-change";
+      var changeWords = document.createElement("span");
+      changeWords.textContent = "Change ";
+      var changeNum = document.createElement("span");
+      changeNum.className = "ht-pnl-tip-num";
+      changeNum.textContent = formatChange(model.change) || "";
+      change.appendChild(changeWords);
+      change.appendChild(changeNum);
+      el.appendChild(change);
+    }
+
     if (model.total != null && isFinite(Number(model.total))) {
       var total = document.createElement("div");
       total.className = "ht-pnl-tip-total";
@@ -171,6 +206,20 @@
       total.appendChild(words);
       total.appendChild(num);
       el.appendChild(total);
+    }
+
+    var links = model.pinned && model.links;
+    if (links && (links.day || (links.trades && links.trades.length) || links.more)) {
+      var box = document.createElement("div");
+      box.className = "ht-pnl-tip-links";
+      if (links.day) addLink(box, links.day, "See this day");
+      (links.trades || []).forEach(function (trade) {
+        if (trade && trade.href) addLink(box, trade.href, trade.text || "See this trade");
+      });
+      if (links.more && links.more.href) {
+        addLink(box, links.more.href, links.more.text || "+ more");
+      }
+      el.appendChild(box);
     }
   }
 
@@ -214,7 +263,9 @@
     if (!el) return;
     el._htExpanded = false;
     el._htOver = false;
+    el._htPinned = false;
     markExpanded(el, false);
+    markClass(el, "is-pinned", false);
     el.style.opacity = "0";
     el.setAttribute("hidden", "");
   }
@@ -235,11 +286,38 @@
       clearTimeout(el._htHide);
     });
     el.addEventListener("mouseout", function (ev) {
+      if (el._htPinned) return;
       var next = ev && ev.relatedTarget;
       if (next && el.contains && el.contains(next)) return;
       el._htOver = false;
       scheduleHide(el);
     });
+    // A tap on a pinned button must not reach the canvas underneath.
+    function keep(ev) {
+      if (!el._htPinned) return;
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+    }
+    el.addEventListener("pointerdown", keep);
+    el.addEventListener("click", keep);
+  }
+
+  function paint(el, model, box) {
+    if (el._htWhen !== model.when) {
+      el._htExpanded = false;
+      el._htWhen = model.when;
+    }
+    el._htBox = box;
+    var shown = {};
+    for (var k in model) shown[k] = model[k];
+    shown.expanded = !!el._htExpanded;
+    shown.pinned = !!model.pinned;
+    fill(el, shown);
+    el.removeAttribute("hidden");
+    el.style.opacity = "0";
+    var pos = place(el, box.w, box.h, box.x, box.y);
+    el.style.left = pos.left + "px";
+    el.style.top = pos.top + "px";
+    el.style.opacity = "1";
   }
 
   function external(context, modelFor) {
@@ -249,6 +327,7 @@
     if (!host) return;
     var el = cardFor(host);
     bindCard(el);
+    if (el._htPinned) return;
     if (!tooltip || tooltip.opacity === 0) {
       scheduleHide(el);
       return;
@@ -259,36 +338,53 @@
       hide(el);
       return;
     }
-    if (el._htWhen !== model.when) {
-      el._htExpanded = false;
-      el._htWhen = model.when;
-    }
-    el._htBox = {
+    paint(el, model, {
       w: host.clientWidth,
       h: host.clientHeight,
       x: tooltip.caretX,
       y: tooltip.caretY
-    };
-    var shown = {};
-    for (var k in model) shown[k] = model[k];
-    shown.expanded = !!el._htExpanded;
-    fill(el, shown);
-    el.removeAttribute("hidden");
-    el.style.opacity = "0";
-    var pos = place(el, el._htBox.w, el._htBox.h, el._htBox.x, el._htBox.y);
-    el.style.left = pos.left + "px";
-    el.style.top = pos.top + "px";
-    el.style.opacity = "1";
+    });
+  }
+
+  function pin(chart, model, point) {
+    var host = hostFor(chart);
+    if (!host || !model) return null;
+    var el = cardFor(host);
+    bindCard(el);
+    clearTimeout(el._htHide);
+    el._htPinned = true;
+    var pinned = {};
+    for (var k in model) pinned[k] = model[k];
+    pinned.pinned = true;
+    paint(el, pinned, {
+      w: host.clientWidth,
+      h: host.clientHeight,
+      x: point ? point.x : 0,
+      y: point ? point.y : 0
+    });
+    return el;
+  }
+
+  function unpin(chart) {
+    if (!chart) return;
+    var host = hostFor(chart);
+    if (!host) return;
+    var el = host.querySelector(":scope > .ht-pnl-tip");
+    if (!el) return;
+    hide(el);
   }
 
   global.htPnlTooltip = {
     get colors() { return markerColors(); },
     formatDate: formatDate,
     formatRunningNumber: formatRunningNumber,
+    formatChange: formatChange,
     wholeDollars: wholeDollars,
     clip: clip,
     fill: fill,
     place: place,
-    external: external
+    external: external,
+    pin: pin,
+    unpin: unpin
   };
 })(window);

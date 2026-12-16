@@ -11,13 +11,16 @@ from pathlib import Path
 
 import pandas as pd
 
+from app.chart_links import classify_chart_book, parse_chart_focus, series_change
 from app.chart_tooltip import (
     clip_tips,
+    format_day_change,
     format_running_number,
     format_running_total,
     format_tip_amount,
     format_tip_date,
 )
+from app.position_story import _normalize_fills
 from app.position_story import build_position_story
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,6 +63,144 @@ def test_tip_amount_is_signed_whole_dollars():
     assert format_tip_amount(0.4) is None
     assert format_tip_amount(0) is None
     assert format_tip_amount(None) is None
+
+
+def test_day_change_keeps_a_flat_day():
+    assert format_day_change(120) == "+$120"
+    assert format_day_change(-40.4) == "−$40"
+    assert format_day_change(0) == "$0"
+    assert format_day_change(None) is None
+
+
+def test_series_change_is_the_running_total_delta():
+    dates = ["2026-05-01", "2026-05-02", "2026-05-03"]
+    totals = [100, 100, 80]
+    assert series_change(dates, totals, "2026-05-01") == 100
+    assert series_change(dates, totals, "2026-05-02") == 0
+    assert series_change(dates, totals, "2026-05-03") == -20
+    assert series_change(dates, totals, "2026-05-04") is None
+
+
+def _book(rows):
+    return classify_chart_book(_normalize_fills(_trades(rows)))
+
+
+def test_same_day_expiry_is_a_day_not_a_trade():
+    book = _book([
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260501C00480000", 1, 1.2, 120.0),
+        (date(2026, 5, 1), "option_expired", "Call",
+         "QQQ260501C00480000", 1, 0, 0.0),
+    ])
+    day = book.by_date["2026-05-01"]
+    assert day["day"] is True
+    assert day["trades"] == []
+
+
+def test_multi_day_option_is_one_trade_on_each_fill_date():
+    book = _book([
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260515C00480000", 1, 2.0, 200.0),
+        (date(2026, 5, 8), "option_buy_to_close", "Call",
+         "QQQ260515C00480000", 1, 0.4, -40.0),
+    ])
+    assert book.by_date["2026-05-01"]["day"] is False
+    assert book.by_date["2026-05-08"]["day"] is False
+    first = book.by_date["2026-05-01"]["trades"][0]
+    second = book.by_date["2026-05-08"]["trades"][0]
+    assert first["id"] == second["id"]
+    assert first["id"] == _book([
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260515C00480000", 1, 2.0, 200.0),
+        (date(2026, 5, 8), "option_buy_to_close", "Call",
+         "QQQ260515C00480000", 1, 0.4, -40.0),
+    ]).by_date["2026-05-01"]["trades"][0]["id"]
+    assert "480 call" in first["label"]
+    assert "May 1–May 8" in first["label"]
+    stored = book.get(first["id"])
+    assert round(sum(f["amount"] for f in stored["fills"]), 2) == 160.0
+
+
+def test_a_date_can_carry_a_day_trade_and_a_longer_trade():
+    book = _book([
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260515C00480000", 1, 2.0, 200.0),
+        (date(2026, 5, 8), "option_buy_to_close", "Call",
+         "QQQ260515C00480000", 1, 0.4, -40.0),
+        (date(2026, 5, 8), "option_sell_to_open", "Put",
+         "QQQ260508P00470000", 1, 1.0, 100.0),
+        (date(2026, 5, 8), "option_expired", "Put",
+         "QQQ260508P00470000", 1, 0, 0.0),
+    ])
+    may8 = book.by_date["2026-05-08"]
+    assert may8["day"] is True
+    assert len(may8["trades"]) == 1
+    assert "480 call" in may8["trades"][0]["label"]
+
+
+def test_same_day_shares_are_a_day_trade():
+    book = _book([
+        (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 10, 10.0, -100.0),
+        (date(2026, 5, 1), "equity_sell", "Equity", "QQQ", 10, 11.0, 110.0),
+    ])
+    assert book.by_date["2026-05-01"]["day"] is True
+    assert book.by_date["2026-05-01"]["trades"] == []
+
+
+def test_shares_held_across_days_are_one_trade_and_an_intraday_round_trip_is_both():
+    book = _book([
+        (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 100, 10.0, -1000.0),
+        (date(2026, 5, 3), "equity_buy", "Equity", "QQQ", 10, 11.0, -110.0),
+        (date(2026, 5, 3), "equity_sell", "Equity", "QQQ", 10, 12.0, 120.0),
+        (date(2026, 5, 10), "equity_sell", "Equity", "QQQ", 100, 13.0, 1300.0),
+    ])
+    assert book.by_date["2026-05-01"]["day"] is False
+    assert book.by_date["2026-05-03"]["day"] is True
+    assert book.by_date["2026-05-10"]["day"] is False
+    ids = {
+        book.by_date["2026-05-01"]["trades"][0]["id"],
+        book.by_date["2026-05-03"]["trades"][0]["id"],
+        book.by_date["2026-05-10"]["trades"][0]["id"],
+    }
+    assert len(ids) == 1
+    assert "open" not in book.by_date["2026-05-01"]["trades"][0]["label"]
+    assert "May 1–May 10" in book.by_date["2026-05-01"]["trades"][0]["label"]
+
+
+def test_open_trade_stays_open_and_extra_trades_are_all_listed():
+    rows = [
+        (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 10, 10.0, -100.0),
+    ]
+    for n, strike in enumerate((480, 485, 490, 495)):
+        rows.append((
+            date(2026, 5, 4), "option_buy_to_open", "Call",
+            f"QQQ260618C00{strike}000", 1, 1.0, -100.0,
+        ))
+    book = _book(rows)
+    assert "May 1–open" in book.by_date["2026-05-01"]["trades"][0]["label"]
+    assert len(book.by_date["2026-05-04"]["trades"]) == 4
+
+
+def test_story_markers_carry_the_link_flags_without_changing_the_tip():
+    df = _trades([
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260515C00480000", 1, 2.0, 200.0),
+    ])
+    _items, markers, _stats = build_position_story(df, None)
+    marker = markers[0]
+    assert marker["tips"][0]["label"].startswith("Sold")
+    assert marker["day"] is False
+    assert marker["trades"][0]["id"]
+    assert "480 call" in marker["trades"][0]["label"]
+
+
+def test_focus_query_rejects_a_bad_date_and_a_bad_trade_id():
+    assert parse_chart_focus({"day": "", "trade": ""}) is None
+    assert parse_chart_focus({"day": "yesterday"})["kind"] == "bad"
+    assert parse_chart_focus({"day": "2026-02-31"})["kind"] == "bad"
+    assert parse_chart_focus({"trade": "not-an-id"})["kind"] == "bad"
+    assert parse_chart_focus({"day": "2026-05-01"})["kind"] == "day"
+    assert parse_chart_focus({"trade": "a" * 16})["kind"] == "trade"
 
 
 def test_running_total_rounds_and_keeps_the_sign():
@@ -618,6 +759,46 @@ const hoverMore = hover.children.filter(function (c) { return c.className === "h
 hoverMore._ls.mouseenter[0]({ preventDefault: function () {}, stopPropagation: function () {} });
 const hovered = hover.children.filter(function (c) { return c.className === "ht-pnl-tip-row"; });
 if (hovered.length !== 6) throw new Error("hover did not expand, got " + hovered.length);
+
+const pinned = element();
+window.htPnlTooltip.fill(pinned, {
+  when: "May 8",
+  tips: [],
+  total: 160,
+  change: -40,
+  pinned: true,
+  links: {
+    day: "/position/QQQ?day=2026-05-08",
+    trades: [{ href: "/position/QQQ?trade=abc", text: "See this trade" }],
+    more: null
+  }
+});
+const pinText = textOf(pinned);
+if (pinText.indexOf("Change ") < 0 || pinText.indexOf("\u2212$40") < 0) {
+  throw new Error("pinned card missing the day's change: " + pinText);
+}
+if (pinText.indexOf("Running total ") < 0 || pinText.indexOf("$160") < 0) {
+  throw new Error("pinned card missing the running total: " + pinText);
+}
+const links = pinned.children.filter(function (c) { return c.className === "ht-pnl-tip-links"; })[0];
+if (!links) throw new Error("pinned card has no links");
+const anchors = links.children.filter(function (c) { return c.href; });
+if (anchors.length !== 2) throw new Error("expected day and trade links, got " + anchors.length);
+if (anchors[0].textContent !== "See this day") throw new Error(anchors[0].textContent);
+if (anchors[1].textContent !== "See this trade") throw new Error(anchors[1].textContent);
+if (!pinned.className || pinned.className.indexOf("is-pinned") < 0) {
+  throw new Error("pinned card did not take is-pinned");
+}
+
+const hoverOnly = element();
+window.htPnlTooltip.fill(hoverOnly, {
+  when: "May 8", tips: [], total: 160, change: -40, pinned: false,
+  links: { day: "/position/QQQ?day=2026-05-08", trades: [], more: null }
+});
+if (hoverOnly.children.some(function (c) { return c.className === "ht-pnl-tip-links"; })) {
+  throw new Error("hover card rendered buttons");
+}
+if (textOf(hoverOnly).indexOf("\u2212$40") < 0) throw new Error("hover card dropped the change");
 """,
             str(script),
         ],
