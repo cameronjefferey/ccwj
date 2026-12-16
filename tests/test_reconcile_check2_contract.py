@@ -32,3 +32,33 @@ def test_snapshot_drop_assigns_close_date():
     sql = (ROOT / "dbt/models/intermediate/int_option_contracts.sql").read_text()
     assert "open_date < current_date('America/New_York')" in sql
     assert "then current_date('America/New_York')" in sql
+
+
+def test_settlement_pending_stays_undated_and_unbooked():
+    """A missing index close is Closed with a NULL close_date and $0 P&L.
+
+    Run 49723980742 failed closed_option_contracts_have_close_date on
+    that one row. Dating it or booking net_cash_flow would narrate an
+    unsettled cash-index expiry as a finished close.
+    """
+    model = (ROOT / "dbt/models/intermediate/int_option_contracts.sql").read_text()
+    assert "when settlement_pending then cast(null as date)" in model
+    assert "when settlement_pending then 0.0" in model
+    assert "when settlement_pending                    then 'Closed'" in model
+
+    close_date_test = (
+        ROOT / "dbt/tests/closed_option_contracts_have_close_date.sql"
+    ).read_text()
+    assert "status = 'Closed'" in close_date_test
+    assert "close_date is null" in close_date_test
+    assert "coalesce(close_type, '') != 'Settlement pending'" in close_date_test
+
+    coach = (
+        ROOT / "dbt/tests/coach_closed_matches_classified_option_contracts.sql"
+    ).read_text()
+    assert "coalesce(close_type, '') != 'Settlement pending'" in coach
+
+    reconcile = (ROOT / "scripts/audit/reconcile.py").read_text()
+    check12 = reconcile.split("sql12_p")[1].split("d12c")[0]
+    assert "status = 'Closed'" in check12
+    assert "COALESCE(close_type, '') != 'Settlement pending'" in check12
