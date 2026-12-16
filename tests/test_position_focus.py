@@ -140,6 +140,8 @@ def test_chart_caption_describes_the_pin_and_keeps_the_chart_anchor():
     assert "function placeCard()" in PAGE
     assert "ht-pnl-tip-x" in PAGE
     assert "htPnlTooltip.onClose = clearPin" in PAGE
+    assert "function samePinSpot(" in PAGE
+    assert "addEventListener('touchend'" in PAGE
     assert "canvas.width / dpr" in PAGE
     assert "ev.key !== 'Escape'" in PAGE
     assert "addEventListener('click'" in PAGE
@@ -157,6 +159,18 @@ def test_chart_caption_describes_the_pin_and_keeps_the_chart_anchor():
     focus = src.find("story_days=story_days")
     clip = src.find('_show_all = request.args.get("show")')
     assert 0 < focus < clip
+
+
+def test_day_page_links_each_overnight_trade():
+    from app.chart_links import parse_chart_focus
+
+    trade_id = stable_trade_id(
+        "o", "demo:demo-account", "QQQ260515C00480000", date(2026, 5, 1),
+    )
+    html = _render(parse_chart_focus({"day": "2026-05-01"}))
+    assert f"trade={trade_id}" in html
+    assert "480 call" in html
+    assert "#pnl-chart" in html
 
 
 def test_day_view_shows_that_day_and_links_back_to_the_chart():

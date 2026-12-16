@@ -2121,11 +2121,13 @@ width, wrap the rendered HTML in a 390px iframe and screenshot that.
   plot, above the legend, so the canvas and its points do not move.
   If the card is below the viewport, the page scrolls down just enough
   to show it, and stops before a point would sit under the sticky bars.
-  A second tap on the same dot dismisses the card. The close button
-  does too. Only a tap on a link navigates. Dismissing, including with
-  Escape or a click elsewhere, does not scroll the page and does not
-  swallow that click. On a phone the feedback button hides while a
-  card is pinned.
+  A second tap on the same screen spot dismisses the card and does not
+  follow a link the scroll moved under the finger. After the person
+  moves or scrolls, a tap on a link still opens that day or trade.
+  The close button dismisses the card. Only a tap on a link navigates.
+  Dismissing, including with Escape or a click elsewhere, does not
+  scroll the page and does not swallow that click. The feedback button
+  hides while a card is pinned.
   The card links to `/position/<symbol>?day=` for a same-day
   trade and `?trade=` for a trade that runs longer than one day. The
   phone back button returns to `#pnl-chart`. Clicking a review day still

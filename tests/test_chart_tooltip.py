@@ -912,11 +912,18 @@ window.htPnlTooltip.fill(root, {
   tips: [{ kind: "sell", label: "Sold call", amt: "\u2212$730", sign: -1 }],
   total: -730
 });
-if (root.children[1].children[0].style.background !== "#f0556d") {
+if (root.children[1].children[0].children[0].style.background !== "#f0556d") {
   throw new Error("sell marker did not use the loss token");
 }
-const one = root.children[1];
-if (one.className !== "ht-pnl-tip-row") {
+function rowsOf(card) {
+  const box = (card.children || []).filter(function (c) {
+    return String(c.className || "").indexOf("ht-pnl-tip-events") === 0;
+  })[0];
+  if (!box) return [];
+  return (box.children || []).filter(function (c) { return c.className === "ht-pnl-tip-row"; });
+}
+const one = rowsOf(root)[0];
+if (!one || one.className !== "ht-pnl-tip-row") {
   throw new Error("fill did not put the trade on one row");
 }
 if (root.children.some(function (c) { return c.className === "ht-pnl-tip-amt"; })) {
@@ -933,13 +940,13 @@ for (var i = 1; i <= 6; i++) {
   tips.push({ kind: "buy", label: "Bought " + i + " \u00d7 $200C", amt: "\u2212$" + i, sign: -1 });
 }
 window.htPnlTooltip.fill(busy, { when: "September 14", kind: "buy", tips: tips, total: 3974 });
-const rows = busy.children.filter(function (c) { return c.className === "ht-pnl-tip-row"; });
+const rows = rowsOf(busy);
 if (rows.length !== 5) throw new Error("expected 5 visible rows, got " + rows.length);
 const more = busy.children.filter(function (c) { return c.className === "ht-pnl-tip-more"; })[0];
 if (!more || textOf(more) !== "+1 more") throw new Error("missing +1 more");
 if (!more._ls.click || !more._ls.mouseenter) throw new Error("+N more has no click/hover handler");
 more._ls.click[0]({ preventDefault: function () {}, stopPropagation: function () {} });
-const expanded = busy.children.filter(function (c) { return c.className === "ht-pnl-tip-row"; });
+const expanded = rowsOf(busy);
 if (expanded.length !== 6) throw new Error("click did not expand, got " + expanded.length);
 if (busy.children.some(function (c) { return c.className === "ht-pnl-tip-more"; })) {
   throw new Error("+N more stayed after expand");
@@ -952,7 +959,7 @@ const hover = element();
 window.htPnlTooltip.fill(hover, { when: "September 14", kind: "buy", tips: tips, total: 3974 });
 const hoverMore = hover.children.filter(function (c) { return c.className === "ht-pnl-tip-more"; })[0];
 hoverMore._ls.mouseenter[0]({ preventDefault: function () {}, stopPropagation: function () {} });
-const hovered = hover.children.filter(function (c) { return c.className === "ht-pnl-tip-row"; });
+const hovered = rowsOf(hover);
 if (hovered.length !== 6) throw new Error("hover did not expand, got " + hovered.length);
 
 const pinned = element();

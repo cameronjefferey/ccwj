@@ -327,8 +327,20 @@
         padding: 0;
         border: 0;
     }
+    .pnl-pin-slot .ht-pnl-tip-events {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 8px;
+        width: 100%;
+        min-width: 0;
+    }
+    .pnl-pin-slot .ht-pnl-tip-events.is-scroll {
+        max-height: 8.5rem;
+        overflow: auto;
+    }
     .pnl-pin-slot .ht-pnl-tip-row {
-        flex: 1 1 auto;
+        flex: 0 1 auto;
         min-width: 0;
         max-width: 100%;
         overflow: hidden;
@@ -2789,9 +2801,15 @@
         var pinnedAt = 0;
         var chartClickHandled = false;
         var selectedIsoDraw = null;
+        var pinSpot = null;
+        var pinSpotMoved = false;
+        var cardScroll = false;
+        var lastTouch = null;
         function clearPin() {
             pinnedIso = null;
             pinnedAt = 0;
+            pinSpot = null;
+            pinSpotMoved = false;
             clearSelected();
             if (window.htPnlTooltip && pnlChart) window.htPnlTooltip.unpin(pnlChart);
             var slot = document.getElementById('pnl-pin-slot');
@@ -2800,7 +2818,33 @@
                 slot.style.overflow = '';
             }
         }
-        if (window.htPnlTooltip) window.htPnlTooltip.onClose = clearPin;
+        if (window.htPnlTooltip) {
+            window.htPnlTooltip.onClose = clearPin;
+            window.htPnlTooltip.onReflow = function () { placeCard(); };
+        }
+        function eventClient(ev) {
+            if (!ev) return null;
+            if (ev.changedTouches && ev.changedTouches.length) return ev.changedTouches[0];
+            if (ev.touches && ev.touches.length) return ev.touches[0];
+            return ev;
+        }
+        function notePinSpot(native) {
+            var src = eventClient(native);
+            if (!src || src.clientX == null) {
+                pinSpot = null;
+                return;
+            }
+            pinSpot = { x: src.clientX, y: src.clientY, scrollY: window.scrollY };
+            pinSpotMoved = false;
+        }
+        function samePinSpot(ev) {
+            if (!pinSpot || pinSpotMoved || !pinnedIso) return false;
+            var src = eventClient(ev);
+            if (!src || src.clientX == null) return false;
+            var dx = src.clientX - pinSpot.x;
+            var dy = src.clientY - pinSpot.y;
+            return dx * dx + dy * dy <= 24 * 24;
+        }
         function markSelected(iso) {
             // Draw the ring in a plugin. A Selected dataset would refit
             // the scales and slide the first and last dots.
@@ -2881,8 +2925,11 @@
             var root = document.documentElement;
             var prev = root.style.scrollBehavior;
             root.style.scrollBehavior = 'auto';
+            cardScroll = true;
             window.scrollTo(0, window.scrollY + delta);
+            cardScroll = false;
             root.style.scrollBehavior = prev;
+            if (pinSpot) pinSpot.scrollY = window.scrollY;
         }
         function revealPin() {
             placeCard();
@@ -2914,7 +2961,16 @@
             // Touch events have no useful offsetX; the finger's clientX does.
             var fromTouch = native.changedTouches && native.changedTouches.length;
             var cssX, cssY;
-            if (!fromTouch && src.offsetX != null && isFinite(src.offsetX)) {
+            // The click Chrome makes from a tap carries an integer offsetX.
+            // On a phone the next day is less than a pixel away, so that
+            // integer lands on the neighbour. The touchend before the click
+            // still has the finger's fractional clientX.
+            if (!fromTouch && lastTouch && (Date.now() - lastTouch.t) < 700
+                && lastTouch.x != null && native.target === pnlChart.canvas) {
+                cssX = lastTouch.x - rect.left;
+                cssY = lastTouch.y - rect.top;
+                lastTouch = null;
+            } else if (!fromTouch && src.offsetX != null && isFinite(src.offsetX)) {
                 cssX = src.offsetX;
                 cssY = src.offsetY;
             } else if (src.clientX != null) {
@@ -3138,6 +3194,7 @@
                     }
                     pinnedIso = iso;
                     pinnedAt = now;
+                    notePinSpot(evt.native);
                     window.htPnlTooltip.pin(pnlChart, cardModel(iso, true), {
                         x: hit.x,
                         y: hit.y
@@ -3301,6 +3358,34 @@
         }
         pnlChart.update();
 
+        document.addEventListener('touchend', function (ev) {
+            var t = ev.changedTouches && ev.changedTouches[0];
+            if (!t || t.clientX == null) return;
+            lastTouch = { x: t.clientX, y: t.clientY, t: Date.now() };
+        }, true);
+        window.addEventListener('scroll', function () {
+            if (cardScroll || !pinSpot || pinSpotMoved) return;
+            if (Math.abs(window.scrollY - pinSpot.scrollY) > 2) pinSpotMoved = true;
+        }, true);
+        document.addEventListener('pointermove', function (ev) {
+            if (!pinSpot || pinSpotMoved || ev.clientX == null) return;
+            var dx = ev.clientX - pinSpot.x;
+            var dy = ev.clientY - pinSpot.y;
+            if (dx * dx + dy * dy > 24 * 24) pinSpotMoved = true;
+        }, true);
+        // The card scroll moves a See link under the finger. A second
+        // tap there must not open it. A later tap, after the person
+        // moves or scrolls, still follows the link.
+        document.addEventListener('click', function (ev) {
+            if (!samePinSpot(ev)) return;
+            var link = ev.target.closest && ev.target.closest('a');
+            var card = document.querySelector('.ht-pnl-tip.is-pinned');
+            var onCard = card && card.contains(ev.target);
+            if (!link && !onCard) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            clearPin();
+        }, true);
         document.addEventListener('click', function (ev) {
             var handled = chartClickHandled;
             chartClickHandled = false;
@@ -3321,6 +3406,24 @@
             ev.preventDefault();
             clearPin();
         });
+        function revealChartAnchor() {
+            if ((window.location.hash || '') !== '#pnl-chart') return;
+            var box = document.getElementById('pnl-chart');
+            if (!box) return;
+            var cover = Math.ceil(stickyCover()) + 9;
+            var delta = box.getBoundingClientRect().top - cover;
+            if (Math.abs(delta) < 4) return;
+            var root = document.documentElement;
+            var prev = root.style.scrollBehavior;
+            root.style.scrollBehavior = 'auto';
+            window.scrollTo(0, Math.max(0, window.scrollY + delta));
+            root.style.scrollBehavior = prev;
+        }
+        window.addEventListener('pageshow', function () {
+            requestAnimationFrame(revealChartAnchor);
+            setTimeout(revealChartAnchor, 60);
+        });
+        requestAnimationFrame(revealChartAnchor);
 
         // Story chapter click -> pop the matching dot + tooltip on the
         // chart (clicking the same chapter again puts it away). Click,

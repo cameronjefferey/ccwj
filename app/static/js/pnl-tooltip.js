@@ -126,6 +126,8 @@
     date.textContent = model.when || "";
     el.appendChild(date);
 
+    var events = document.createElement("div");
+    events.className = "ht-pnl-tip-events" + (model.expanded ? " is-scroll" : "");
     var clipped = clip(model.tips, model.expanded);
     clipped.shown.forEach(function (tip) {
       var row = document.createElement("div");
@@ -153,8 +155,9 @@
         tail.appendChild(amt);
         row.appendChild(tail);
       }
-      el.appendChild(row);
+      events.appendChild(row);
     });
+    if (events.children && events.children.length) el.appendChild(events);
 
     if (clipped.more) {
       var extra = document.createElement("button");
@@ -175,6 +178,8 @@
           var pos = place(el, el._htBox.w, el._htBox.h, el._htBox.x, el._htBox.y);
           el.style.left = pos.left + "px";
           el.style.top = pos.top + "px";
+        } else if (global.htPnlTooltip && global.htPnlTooltip.onReflow) {
+          global.htPnlTooltip.onReflow();
         }
       }
       extra.addEventListener("click", expand);

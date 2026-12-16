@@ -2622,8 +2622,8 @@ def collapse_raw_trade_log(trades):
     return out
 
 
-def _chart_back_href(symbol):
-    """Position page, same account scope, scrolled to the chart."""
+def _chart_focus_href(symbol, **extra):
+    """Position page, same account scope, with the focus query replaced."""
     from app.routes import _scope_keep_kwargs
 
     keep = dict(_scope_keep_kwargs() or {})
@@ -2632,7 +2632,15 @@ def _chart_back_href(symbol):
     leg = (request.args.get("leg") or "").strip()
     if leg:
         keep["leg"] = leg[:200]
-    return url_for("position_detail", symbol=symbol, **keep) + "#pnl-chart"
+    keep.pop("day", None)
+    keep.pop("trade", None)
+    keep.update(extra)
+    return url_for("position_detail", symbol=symbol, **keep)
+
+
+def _chart_back_href(symbol):
+    """Position page, same account scope, scrolled to the chart."""
+    return _chart_focus_href(symbol) + "#pnl-chart"
 
 
 def _mask_focus_account(trade):
@@ -2758,6 +2766,20 @@ def _render_position_focus(
             None,
         )
         ctx["day_item"] = item
+        day_trades = []
+        for trade in (book.marker(iso).get("trades") or []):
+            trade_id = (trade or {}).get("id")
+            if not trade_id:
+                continue
+            label = trade.get("label") or "Trade"
+            acct = trade.get("acct") or ""
+            if acct:
+                label = f"{label} · {acct}"
+            day_trades.append({
+                "label": label,
+                "href": _chart_focus_href(symbol, trade=trade_id),
+            })
+        ctx["day_trades"] = day_trades
         if item is None and not ctx["change"]:
             ctx["message"] = f"Nothing on {symbol} for {when}."
         elif item is None:

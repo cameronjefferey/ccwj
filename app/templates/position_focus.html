@@ -64,6 +64,12 @@
         border-top: 1px solid var(--ht-line, #243049);
         font-size: .92rem;
     }
+    a.focus-trade {
+        color: var(--ht-blue, #5b8cff);
+        text-decoration: none;
+        font-weight: 650;
+    }
+    a.focus-trade:hover { text-decoration: underline; }
     .focus-fill-main { min-width: 0; }
     .focus-verb { font-weight: 650; margin-right: .35rem; }
     .focus-day-label {
@@ -122,6 +128,15 @@
         {% if not day_item.headlines and not day_item.events %}
         <p class="focus-empty">No trades on this date.</p>
         {% endif %}
+    </div>
+    {% endif %}
+
+    {% if day_trades %}
+    <div class="focus-card">
+        <div class="focus-kicker">Trades</div>
+        {% for trade in day_trades %}
+        <a class="focus-fill focus-trade" href="{{ trade.href }}">{{ trade.label }}</a>
+        {% endfor %}
     </div>
     {% endif %}
 
