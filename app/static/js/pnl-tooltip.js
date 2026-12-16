@@ -214,6 +214,11 @@
       close.className = "ht-pnl-tip-x";
       close.setAttribute("aria-label", "Close");
       close.textContent = "\u00d7";
+      close.addEventListener("click", function (ev) {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        if (global.htPnlTooltip && global.htPnlTooltip.onClose) global.htPnlTooltip.onClose();
+      });
       el.appendChild(close);
     }
 
@@ -347,9 +352,12 @@
       el._htOver = false;
       scheduleHide(el);
     });
-    // A tap on a pinned button must not reach the canvas underneath.
+    // A tap on a pinned link must not reach the canvas underneath.
+    // The close button is the exception: its own handler dismisses.
     function keep(ev) {
       if (!el._htPinned) return;
+      var target = ev && ev.target;
+      if (target && target.closest && target.closest(".ht-pnl-tip-x")) return;
       if (ev && ev.stopPropagation) ev.stopPropagation();
     }
     el.addEventListener("pointerdown", keep);

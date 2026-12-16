@@ -305,11 +305,9 @@
         z-index: 8;
     }
     .pnl-pin-slot {
-        position: absolute;
-        left: 0;
-        right: 0;
-        z-index: 7;
-        margin: 0;
+        position: static;
+        width: 100%;
+        margin: .35rem 0 0;
     }
     .pnl-pin-slot[hidden] { display: none !important; }
     .pnl-pin-slot .ht-pnl-tip {
@@ -328,6 +326,17 @@
         margin: 0;
         padding: 0;
         border: 0;
+    }
+    .pnl-pin-slot .ht-pnl-tip-row {
+        flex: 1 1 auto;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+    }
+    .pnl-pin-slot .ht-pnl-tip-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
     }
     .pnl-pin-slot .ht-pnl-tip-links {
         flex-direction: row;
@@ -357,22 +366,30 @@
         .pnl-pin-slot .ht-pnl-tip-links { width: auto; flex: 1 1 auto; }
         .pnl-pin-slot .ht-pnl-tip-link { flex: 0 1 auto; }
     }
-    @media (max-width: 991.98px) {
-        #position-chart > p.text-muted { padding-left: 3.25rem; }
+    @media (max-width: 767.98px) {
+        .pnl-pin-slot .ht-pnl-tip-row {
+            flex: 1 1 100%;
+            min-width: 0;
+            max-width: 100%;
+            overflow: hidden;
+        }
+        .pnl-pin-slot .ht-pnl-tip-label {
+            flex: 1 1 auto;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .pnl-pin-slot .ht-pnl-tip-tail { flex: none; }
     }
+    body:has(.ht-pnl-tip.is-pinned) .ht-feedback-fab { display: none; }
     .pnl-html-legend {
         display: flex;
         flex-wrap: wrap;
         gap: .35rem .85rem;
         margin-top: .45rem;
     }
-    /* The phone feedback button sits on the left and covers the first
-       legend word ("Trade days") when a tall card pins the legend to
-       the bottom of the screen. */
-    @media (max-width: 991.98px) {
-        body:has(.ht-pnl-tip.is-pinned) .pnl-html-legend {
-            padding-left: 4rem;
-        }
+    .pnl-pin-slot .ht-pnl-tip.is-expanded {
+        max-height: none;
+        overflow: visible;
     }
     .pnl-legend-item {
         display: inline-flex;
@@ -1403,9 +1420,9 @@
         {% endif %}
     </div>
     <div class="pnl-chart-box" id="pnl-chart">
-        <div id="pnl-pin-slot" class="pnl-pin-slot" hidden></div>
         <canvas id="pnlChart"></canvas>
     </div>
+    <div id="pnl-pin-slot" class="pnl-pin-slot" hidden></div>
     <div id="pnl-legend" class="pnl-html-legend"></div>
     <p class="text-muted small mb-0 mt-2">
         Tap a point to pin that day&rsquo;s value. From the card, open that day or a trade that runs longer than a day.
@@ -2770,8 +2787,8 @@
         var showDividends = seriesLive(chartData.dividends);
         var pinnedIso = null;
         var pinnedAt = 0;
-        var selectionIndex = null;
         var chartClickHandled = false;
+        var selectedIsoDraw = null;
         function clearPin() {
             pinnedIso = null;
             pinnedAt = 0;
@@ -2783,14 +2800,12 @@
                 slot.style.overflow = '';
             }
         }
+        if (window.htPnlTooltip) window.htPnlTooltip.onClose = clearPin;
         function markSelected(iso) {
-            if (selectionIndex == null || !pnlChart) return;
-            var y = totalAt(iso);
-            pnlChart.data.datasets[selectionIndex].data = [{
-                x: iso,
-                y: y == null ? 0 : y
-            }];
-            pnlChart.update('none');
+            // Draw the ring in a plugin. A Selected dataset would refit
+            // the scales and slide the first and last dots.
+            selectedIsoDraw = iso;
+            if (pnlChart) pnlChart.draw();
         }
         function stickyCover() {
             // Navbar plus the symbol tab strip, at the height they occupy
@@ -2826,60 +2841,102 @@
             return floor;
         }
         function placeCard() {
-            // The chart does not resize and the page does not scroll.
-            // The card sits in the gap above or below the plot, never
-            // on the dots.
+            // The card is in normal flow under the x-axis, so the canvas
+            // does not move. Scroll down only far enough to show the
+            // whole card, and stop before a chart point goes under the
+            // sticky bars. If both cannot be done, the points win.
             var slot = document.getElementById('pnl-pin-slot');
-            var box = document.getElementById('pnl-chart');
-            if (!slot || slot.hidden || !box) return;
-            slot.style.position = 'absolute';
-            slot.style.left = '0';
-            slot.style.right = '0';
-            slot.style.width = '100%';
+            var canvas = document.getElementById('pnlChart');
+            if (!slot || slot.hidden || !canvas || !pnlChart) return;
+            slot.style.position = '';
+            slot.style.top = '';
+            slot.style.bottom = '';
+            slot.style.left = '';
+            slot.style.right = '';
             slot.style.maxHeight = '';
-            slot.style.overflow = 'visible';
-            var cardH = slot.offsetHeight || slot.scrollHeight;
-            var canvas = box.getBoundingClientRect();
-            var minTop = Math.ceil(stickyCover()) + 9;
-            var floor = bandFloor();
-            var above = canvas.top - minTop;
-            var below = floor - canvas.bottom;
-            var placeAbove = above >= cardH && above >= below;
-            if (!placeAbove && below < cardH && above >= cardH) placeAbove = true;
-            if (!placeAbove && below < cardH && above > below) placeAbove = true;
-            if (placeAbove) {
-                slot.style.top = 'auto';
-                slot.style.bottom = 'calc(100% + 6px)';
-            } else {
-                slot.style.bottom = 'auto';
-                slot.style.top = 'calc(100% + 6px)';
+            slot.style.overflow = '';
+            var card = slot.getBoundingClientRect();
+            var overflow = card.bottom - bandFloor();
+            if (overflow <= 1) return;
+            var cover = Math.ceil(stickyCover()) + 9;
+            var rect = canvas.getBoundingClientRect();
+            var dpr = pnlChart.currentDevicePixelRatio || window.devicePixelRatio || 1;
+            var chartH = canvas.height / dpr;
+            var scaleY = chartH ? rect.height / chartH : 1;
+            var meta = pnlChart.getDatasetMeta(0);
+            var room = Infinity;
+            if (meta && meta.data) {
+                for (var i = 0; i < meta.data.length; i++) {
+                    var py = meta.data[i].y;
+                    if (py == null || !isFinite(py)) continue;
+                    var y = rect.top + py * scaleY;
+                    if (y < cover - 1 || y > window.innerHeight + 1) continue;
+                    var gap = y - cover;
+                    if (gap < room) room = gap;
+                }
             }
+            if (!isFinite(room) || room < 0) room = 0;
+            var delta = Math.min(overflow, room);
+            if (delta < 1) return;
+            var root = document.documentElement;
+            var prev = root.style.scrollBehavior;
+            root.style.scrollBehavior = 'auto';
+            window.scrollTo(0, window.scrollY + delta);
+            root.style.scrollBehavior = prev;
         }
         function revealPin() {
             placeCard();
         }
         function clearSelected() {
-            if (selectionIndex == null || !pnlChart) return;
-            if (!pnlChart.data.datasets[selectionIndex].data.length) return;
-            pnlChart.data.datasets[selectionIndex].data = [];
-            pnlChart.update('none');
+            if (!selectedIsoDraw || !pnlChart) {
+                selectedIsoDraw = null;
+                return;
+            }
+            selectedIsoDraw = null;
+            pnlChart.draw();
         }
-        // Chart.js reads a touch as the middle of the plot. Use the finger.
+        // Chart.js reads a touch as the middle of the plot, and it rounds
+        // the event into chart pixels. On a dense book the days are less
+        // than a pixel apart, so that rounded position is closer to the
+        // previous day. Use the finger, scaled into the same space as the
+        // point centres, and keep the fraction.
         function chartEventPoint(evt) {
             var native = (evt && evt.native) || evt;
             if (!native || !pnlChart || !pnlChart.canvas) return null;
             var src = native;
             if (native.changedTouches && native.changedTouches.length) src = native.changedTouches[0];
             else if (native.touches && native.touches.length) src = native.touches[0];
-            var rect = pnlChart.canvas.getBoundingClientRect();
-            var x = src.clientX;
-            var y = src.clientY;
-            if (x == null && src.offsetX != null) {
-                x = rect.left + src.offsetX;
-                y = rect.top + src.offsetY;
+            var canvas = pnlChart.canvas;
+            var rect = canvas.getBoundingClientRect();
+            if (!rect.width || !rect.height) return null;
+            // offsetX is the pixel on the canvas. clientX is often floored,
+            // and on a dense chart that floor is closer to the previous day.
+            // Touch events have no useful offsetX; the finger's clientX does.
+            var fromTouch = native.changedTouches && native.changedTouches.length;
+            var cssX, cssY;
+            if (!fromTouch && src.offsetX != null && isFinite(src.offsetX)) {
+                cssX = src.offsetX;
+                cssY = src.offsetY;
+            } else if (src.clientX != null) {
+                cssX = src.clientX - rect.left;
+                cssY = src.clientY - rect.top;
+            } else {
+                return null;
             }
-            if (x == null) return null;
-            return { x: x - rect.left, y: y - rect.top };
+            var dpr = pnlChart.currentDevicePixelRatio || window.devicePixelRatio || 1;
+            var chartW = canvas.width / dpr;
+            var chartH = canvas.height / dpr;
+            return {
+                x: cssX / rect.width * chartW,
+                y: cssY / rect.height * chartH
+            };
+        }
+        function pointCenter(pt) {
+            if (pt && pt.getCenterPoint) {
+                var c = pt.getCenterPoint();
+                if (c && isFinite(c.x) && isFinite(c.y)) return c;
+            }
+            return pt;
         }
         function nearestDate(x) {
             var labels = (pnlChart.data && pnlChart.data.labels) || [];
@@ -2888,10 +2945,12 @@
             var best = 0;
             var bestD = Infinity;
             for (var i = 0; i < meta.data.length; i++) {
-                var d = Math.abs(meta.data[i].x - x);
+                var c = pointCenter(meta.data[i]);
+                if (!c || c.x == null || !isFinite(c.x)) continue;
+                var d = Math.abs(c.x - x);
                 if (d < bestD) { bestD = d; best = i; }
             }
-            var pt = meta.data[best];
+            var pt = pointCenter(meta.data[best]);
             return { iso: labels[best], x: pt.x, y: pt.y };
         }
         function renderPnlLegend(chart) {
@@ -2927,6 +2986,27 @@
             plugins: [{
                 id: 'pnlHtmlLegend',
                 afterUpdate: function (chart) { renderPnlLegend(chart); }
+            }, {
+                id: 'pnlSelected',
+                afterDatasetsDraw: function (chart) {
+                    if (!selectedIsoDraw) return;
+                    var labels = chart.data.labels || [];
+                    var i = labels.indexOf(selectedIsoDraw);
+                    if (i < 0) return;
+                    var pt = chart.getDatasetMeta(0).data[i];
+                    var c = pointCenter(pt);
+                    if (!c || !isFinite(c.x) || !isFinite(c.y)) return;
+                    var ctx = chart.ctx;
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.arc(c.x, c.y, 6, 0, Math.PI * 2);
+                    ctx.fillStyle = '#5b8cff';
+                    ctx.fill();
+                    ctx.lineWidth = 2;
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.stroke();
+                    ctx.restore();
+                }
             }],
             data: {
                 labels: chartData.dates,
@@ -3219,19 +3299,6 @@
             pnlChart.data.datasets.push(markerDataset);
             markerDsIndex = pnlChart.data.datasets.length - 1;
         }
-        pnlChart.data.datasets.push({
-            label: 'Selected',
-            type: 'scatter',
-            data: [],
-            backgroundColor: '#5b8cff',
-            borderColor: '#ffffff',
-            borderWidth: 2,
-            pointRadius: 7,
-            pointHoverRadius: 7,
-            pointHitRadius: 0,
-            order: -2
-        });
-        selectionIndex = pnlChart.data.datasets.length - 1;
         pnlChart.update();
 
         document.addEventListener('click', function (ev) {

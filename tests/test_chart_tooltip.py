@@ -1146,6 +1146,21 @@ if (shown.indexOf("May 8") < 0) throw new Error("card is not May 8: " + shown);
 if (shown.indexOf("May 2") >= 0) throw new Error("old card text stayed: " + shown);
 const everywhere = document.querySelectorAll(".ht-pnl-tip");
 if (everywhere.length !== 1) throw new Error("document held " + everywhere.length + " cards");
+let closed = 0;
+window.htPnlTooltip.onClose = function () { closed += 1; };
+function findX(el) {
+  if (String(el.className || "").indexOf("ht-pnl-tip-x") >= 0) return el;
+  var kids = el.children || [];
+  for (var i = 0; i < kids.length; i++) {
+    var found = findX(kids[i]);
+    if (found) return found;
+  }
+  return null;
+}
+const closer = findX(cards[0]);
+if (!closer || !closer._ls.click || !closer._ls.click.length) throw new Error("close button has no handler");
+closer._ls.click[0]({ preventDefault: function () {}, stopPropagation: function () {} });
+if (closed !== 1) throw new Error("close did not dismiss, ran " + closed);
 window.htPnlTooltip.unpin(chart);
 if (slot.querySelectorAll(".ht-pnl-tip").length !== 0) {
   throw new Error("unpin left a card in the slot");

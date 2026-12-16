@@ -129,19 +129,25 @@ def test_chart_caption_describes_the_pin_and_keeps_the_chart_anchor():
     assert "jump to that day in the review" not in PAGE
     assert "Tap a point to pin" in PAGE
     assert 'id="pnl-chart"' in PAGE
+    canvas = PAGE.find('id="pnlChart"')
     slot = PAGE.find('id="pnl-pin-slot"')
     legend = PAGE.find('id="pnl-legend"')
     caption = PAGE.find("Tap a point to pin")
-    assert 0 < slot < legend < caption
+    assert 0 < canvas < slot < legend < caption
     assert "display: false" in PAGE
     assert "function stickyCover()" in PAGE
     assert "Math.ceil(stickyCover()) + 9" in PAGE
     assert "function placeCard()" in PAGE
     assert "ht-pnl-tip-x" in PAGE
+    assert "htPnlTooltip.onClose = clearPin" in PAGE
+    assert "canvas.width / dpr" in PAGE
     assert "ev.key !== 'Escape'" in PAGE
     assert "addEventListener('click'" in PAGE
     assert "addEventListener('pointerdown'" not in PAGE
-    assert "padding-left: 4rem" in PAGE
+    assert "body:has(.ht-pnl-tip.is-pinned) .ht-feedback-fab { display: none; }" in PAGE
+    tip = (ROOT / "app/static/js/pnl-tooltip.js").read_text()
+    assert "htPnlTooltip.onClose" in tip
+    assert 'closest(".ht-pnl-tip-x")' in tip
     focus = (ROOT / "app/templates/position_focus.html").read_text()
     assert "body:has(.focus-page) .ht-feedback-fab { display: none; }" in focus
     assert "var TRADE_CAP = 3" in PAGE
