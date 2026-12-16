@@ -136,7 +136,8 @@ def test_chart_caption_describes_the_pin_and_keeps_the_chart_anchor():
     assert "display: false" in PAGE
     assert "function stickyCover()" in PAGE
     assert "Math.ceil(stickyCover()) + 9" in PAGE
-    assert "function layoutPinned()" in PAGE
+    assert "function placeCard()" in PAGE
+    assert "ht-pnl-tip-x" in PAGE
     assert "ev.key !== 'Escape'" in PAGE
     assert "addEventListener('click'" in PAGE
     assert "addEventListener('pointerdown'" not in PAGE

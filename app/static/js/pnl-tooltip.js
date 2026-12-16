@@ -208,6 +208,15 @@
       el.appendChild(total);
     }
 
+    if (model.pinned) {
+      var close = document.createElement("button");
+      close.type = "button";
+      close.className = "ht-pnl-tip-x";
+      close.setAttribute("aria-label", "Close");
+      close.textContent = "\u00d7";
+      el.appendChild(close);
+    }
+
     var links = model.pinned && model.links;
     if (links && (links.day || (links.trades && links.trades.length) || links.more)) {
       var box = document.createElement("div");

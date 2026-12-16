@@ -304,8 +304,62 @@
         pointer-events: auto;
         z-index: 8;
     }
-    .pnl-pin-slot { margin-top: .5rem; }
+    .pnl-pin-slot {
+        position: absolute;
+        left: 0;
+        right: 0;
+        z-index: 7;
+        margin: 0;
+    }
     .pnl-pin-slot[hidden] { display: none !important; }
+    .pnl-pin-slot .ht-pnl-tip {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 8px;
+        width: 100%;
+        max-width: none;
+        padding: 6px 8px;
+    }
+    .pnl-pin-slot .ht-pnl-tip-date,
+    .pnl-pin-slot .ht-pnl-tip-change,
+    .pnl-pin-slot .ht-pnl-tip-total,
+    .pnl-pin-slot .ht-pnl-tip-row {
+        margin: 0;
+        padding: 0;
+        border: 0;
+    }
+    .pnl-pin-slot .ht-pnl-tip-links {
+        flex-direction: row;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin: 0;
+        width: 100%;
+    }
+    .pnl-pin-slot .ht-pnl-tip-link {
+        min-height: 32px;
+        padding: 4px 8px;
+        flex: 1 1 auto;
+    }
+    .pnl-pin-slot .ht-pnl-tip-x {
+        margin-left: auto;
+        border: 0;
+        background: transparent;
+        color: #8a97b1;
+        font-size: 1.15rem;
+        line-height: 1;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        cursor: pointer;
+    }
+    @media (min-width: 768px) {
+        .pnl-pin-slot .ht-pnl-tip-links { width: auto; flex: 1 1 auto; }
+        .pnl-pin-slot .ht-pnl-tip-link { flex: 0 1 auto; }
+    }
+    @media (max-width: 991.98px) {
+        #position-chart > p.text-muted { padding-left: 3.25rem; }
+    }
     .pnl-html-legend {
         display: flex;
         flex-wrap: wrap;
@@ -343,8 +397,6 @@
         position: relative;
         left: auto;
         top: auto;
-        width: 100%;
-        max-width: none;
     }
     .ht-pnl-tip.is-expanded {
         pointer-events: auto;
@@ -1351,9 +1403,9 @@
         {% endif %}
     </div>
     <div class="pnl-chart-box" id="pnl-chart">
+        <div id="pnl-pin-slot" class="pnl-pin-slot" hidden></div>
         <canvas id="pnlChart"></canvas>
     </div>
-    <div id="pnl-pin-slot" class="pnl-pin-slot" hidden></div>
     <div id="pnl-legend" class="pnl-html-legend"></div>
     <p class="text-muted small mb-0 mt-2">
         Tap a point to pin that day&rsquo;s value. From the card, open that day or a trade that runs longer than a day.
@@ -2728,11 +2780,8 @@
             var slot = document.getElementById('pnl-pin-slot');
             if (slot) {
                 slot.style.maxHeight = '';
-                slot.style.overflowY = '';
+                slot.style.overflow = '';
             }
-            var box = document.getElementById('pnl-chart');
-            if (box) box.style.height = '';
-            if (pnlChart) pnlChart.resize();
         }
         function markSelected(iso) {
             if (selectionIndex == null || !pnlChart) return;
@@ -2741,7 +2790,7 @@
                 x: iso,
                 y: y == null ? 0 : y
             }];
-            pnlChart.update();
+            pnlChart.update('none');
         }
         function stickyCover() {
             // Navbar plus the symbol tab strip, at the height they occupy
@@ -2776,66 +2825,44 @@
             }
             return floor;
         }
-        function layoutPinned() {
-            // The card stays at its natural height. The chart shrinks
-            // while a point is pinned so the date, the value, and the
-            // links fit under the plot. Scrolling only pulls the chart
-            // down from behind the sticky bars, or up by whatever is
-            // still sticking out after the chart is as short as it can
-            // be. Dismissing the card does not scroll.
+        function placeCard() {
+            // The chart does not resize and the page does not scroll.
+            // The card sits in the gap above or below the plot, never
+            // on the dots.
             var slot = document.getElementById('pnl-pin-slot');
             var box = document.getElementById('pnl-chart');
             if (!slot || slot.hidden || !box) return;
+            slot.style.position = 'absolute';
+            slot.style.left = '0';
+            slot.style.right = '0';
+            slot.style.width = '100%';
             slot.style.maxHeight = '';
-            slot.style.overflowY = '';
-            var cardH = slot.scrollHeight;
-            var floor = bandFloor();
+            slot.style.overflow = 'visible';
+            var cardH = slot.offsetHeight || slot.scrollHeight;
+            var canvas = box.getBoundingClientRect();
             var minTop = Math.ceil(stickyCover()) + 9;
-            var rect = box.getBoundingClientRect();
-            if (rect.bottom > 0 && rect.top < window.innerHeight && rect.top < minTop) {
-                window.scrollBy(0, rect.top - minTop);
-                rect = box.getBoundingClientRect();
-            }
-            var gap = 8;
-            var room = Math.max(0, rect.top - minTop);
-            var space = floor - rect.top + room - gap;
-            var minChart = window.innerWidth < 768 ? 220 : 260;
-            var prevH = box.style.height;
-            box.style.height = '';
-            var natural = box.getBoundingClientRect().height;
-            box.style.height = prevH;
-            var chartH = Math.floor(space - cardH);
-            if (chartH > natural) chartH = natural;
-            if (chartH < minChart) chartH = minChart;
-            box.style.height = chartH + 'px';
-            if (pnlChart) pnlChart.resize();
-            var band = slot.getBoundingClientRect();
-            var overflow = band.bottom - floor;
-            if (overflow > 1) {
-                var can = Math.max(0, box.getBoundingClientRect().top - minTop);
-                var delta = Math.min(overflow, can);
-                if (delta > 1) window.scrollBy(0, delta);
-            }
-            band = slot.getBoundingClientRect();
-            overflow = band.bottom - floor;
-            if (overflow > 1) {
-                var keepEl = slot.querySelector('.ht-pnl-tip-link') || slot.querySelector('.ht-pnl-tip-total');
-                var keep = keepEl ? Math.ceil(keepEl.getBoundingClientRect().bottom - band.top + 8) : 120;
-                var cap = Math.max(keep, Math.floor(floor - Math.max(band.top, 0)));
-                if (cap > 40 && slot.scrollHeight > cap + 1) {
-                    slot.style.maxHeight = cap + 'px';
-                    slot.style.overflowY = 'auto';
-                }
+            var floor = bandFloor();
+            var above = canvas.top - minTop;
+            var below = floor - canvas.bottom;
+            var placeAbove = above >= cardH && above >= below;
+            if (!placeAbove && below < cardH && above >= cardH) placeAbove = true;
+            if (!placeAbove && below < cardH && above > below) placeAbove = true;
+            if (placeAbove) {
+                slot.style.top = 'auto';
+                slot.style.bottom = 'calc(100% + 6px)';
+            } else {
+                slot.style.bottom = 'auto';
+                slot.style.top = 'calc(100% + 6px)';
             }
         }
         function revealPin() {
-            layoutPinned();
+            placeCard();
         }
         function clearSelected() {
             if (selectionIndex == null || !pnlChart) return;
             if (!pnlChart.data.datasets[selectionIndex].data.length) return;
             pnlChart.data.datasets[selectionIndex].data = [];
-            pnlChart.update();
+            pnlChart.update('none');
         }
         // Chart.js reads a touch as the middle of the plot. Use the finger.
         function chartEventPoint(evt) {
@@ -3211,6 +3238,11 @@
             var handled = chartClickHandled;
             chartClickHandled = false;
             if (!pinnedIso) return;
+            if (ev.target.closest && ev.target.closest('.ht-pnl-tip-x')) {
+                ev.preventDefault();
+                clearPin();
+                return;
+            }
             if (ev.target.closest && ev.target.closest('a')) return;
             var card = document.querySelector('.ht-pnl-tip.is-pinned');
             if (card && card.contains(ev.target)) return;

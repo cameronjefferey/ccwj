@@ -2117,13 +2117,11 @@ width, wrap the rendered HTML in a 390px iframe and screenshot that.
   collapsed behind "Show the day-by-day review".
   Chart↔review choreography: tapping a chart point pins the value card
   (date, running total, that day's change) and does not open or scroll
-  the review.   The pinned card sits in a band under the plot and above
-  the legend, at its natural height (date, change, running total,
-  and the links). While a point is pinned the chart shrinks so that
-  card fits on screen. Pinning does not scroll the chart up under
-  the navbar or the symbol tab strip. Dismissing the card, including
-  with Escape or a click elsewhere, does not scroll the page and
-  does not swallow that click.
+  the review.   The pinned card sits above or below the plot, outside the canvas,
+  and does not resize the chart or move its points. A second tap on
+  the same dot dismisses the card. Only a tap on a link navigates.
+  Dismissing, including with Escape or a click elsewhere, does not
+  scroll the page and does not swallow that click.
   The card links to `/position/<symbol>?day=` for a same-day
   trade and `?trade=` for a trade that runs longer than one day. The
   phone back button returns to `#pnl-chart`. Clicking a review day still
