@@ -407,13 +407,28 @@ def _apply_closed_contract_tiles(stats, fills):
     stats["closed_shorts"] = closed_shorts
 
 
+def _share_qty(q):
+    """Whole shares stay whole. A drip keeps its fraction, up to 4 decimals."""
+    n = abs(float(q or 0))
+    if n < 1e-9:
+        return ""
+    if abs(n - round(n)) < 1e-6:
+        return f"{int(round(n)):,}"
+    return f"{n:,.4f}".rstrip("0").rstrip(".")
+
+
 def _raw_event(fill):
     """The literal fill line shown under the headline (old story format)."""
     verb, kind = _RAW_VERBS[fill["action"]]
     bits = []
     q = fill["quantity"]
     if q:
-        bits.append(f"{abs(q):,.0f}{'×' if fill['is_option'] else ' sh'}")
+        if fill["is_option"]:
+            bits.append(f"{abs(q):,.0f}×")
+        else:
+            shown = _share_qty(q)
+            if shown:
+                bits.append(f"{shown} sh")
     if fill["is_option"] and fill["trade_symbol"]:
         bits.append(fill["trade_symbol"])
     if fill["price"]:

@@ -2719,6 +2719,7 @@
         var pinnedIso = null;
         var pinnedAt = 0;
         var selectionIndex = null;
+        var chartClickHandled = false;
         function clearPin() {
             pinnedIso = null;
             pinnedAt = 0;
@@ -2729,7 +2730,9 @@
                 slot.style.maxHeight = '';
                 slot.style.overflowY = '';
             }
-            clampChartBelowBars();
+            var box = document.getElementById('pnl-chart');
+            if (box) box.style.height = '';
+            if (pnlChart) pnlChart.resize();
         }
         function markSelected(iso) {
             if (selectionIndex == null || !pnlChart) return;
@@ -2773,56 +2776,60 @@
             }
             return floor;
         }
-        function clampChartBelowBars() {
-            // Every point lives inside the canvas. If the canvas top is
-            // below the sticky bars, no point can sit behind them.
-            // Scrolling the page up to fit the band is what parked the
-            // chart under the tabs, so this only scrolls the chart back
-            // down. It does not push the chart up.
-            var canvas = document.getElementById('pnlChart');
-            if (!canvas) return;
-            var box = canvas.getBoundingClientRect();
-            var inView = box.bottom > 0 && box.top < window.innerHeight;
-            if (!inView) return;
-            var minTop = Math.ceil(stickyCover()) + 9;
-            if (box.top < minTop) window.scrollBy(0, box.top - minTop);
-        }
-        function fitBand() {
+        function layoutPinned() {
+            // The card stays at its natural height. The chart shrinks
+            // while a point is pinned so the date, the value, and the
+            // links fit under the plot. Scrolling only pulls the chart
+            // down from behind the sticky bars, or up by whatever is
+            // still sticking out after the chart is as short as it can
+            // be. Dismissing the card does not scroll.
             var slot = document.getElementById('pnl-pin-slot');
-            if (!slot) return;
-            if (slot.hidden) {
-                slot.style.maxHeight = '';
-                slot.style.overflowY = '';
-                return;
-            }
+            var box = document.getElementById('pnl-chart');
+            if (!slot || slot.hidden || !box) return;
+            slot.style.maxHeight = '';
+            slot.style.overflowY = '';
+            var cardH = slot.scrollHeight;
             var floor = bandFloor();
-            var top = slot.getBoundingClientRect().top;
-            var available = Math.floor(floor - top);
-            if (available > 0 && slot.scrollHeight > available + 1) {
-                slot.style.maxHeight = available + 'px';
-                slot.style.overflowY = 'auto';
-            } else {
-                slot.style.maxHeight = '';
-                slot.style.overflowY = '';
+            var minTop = Math.ceil(stickyCover()) + 9;
+            var rect = box.getBoundingClientRect();
+            if (rect.bottom > 0 && rect.top < window.innerHeight && rect.top < minTop) {
+                window.scrollBy(0, rect.top - minTop);
+                rect = box.getBoundingClientRect();
+            }
+            var gap = 8;
+            var room = Math.max(0, rect.top - minTop);
+            var space = floor - rect.top + room - gap;
+            var minChart = window.innerWidth < 768 ? 220 : 260;
+            var prevH = box.style.height;
+            box.style.height = '';
+            var natural = box.getBoundingClientRect().height;
+            box.style.height = prevH;
+            var chartH = Math.floor(space - cardH);
+            if (chartH > natural) chartH = natural;
+            if (chartH < minChart) chartH = minChart;
+            box.style.height = chartH + 'px';
+            if (pnlChart) pnlChart.resize();
+            var band = slot.getBoundingClientRect();
+            var overflow = band.bottom - floor;
+            if (overflow > 1) {
+                var can = Math.max(0, box.getBoundingClientRect().top - minTop);
+                var delta = Math.min(overflow, can);
+                if (delta > 1) window.scrollBy(0, delta);
+            }
+            band = slot.getBoundingClientRect();
+            overflow = band.bottom - floor;
+            if (overflow > 1) {
+                var keepEl = slot.querySelector('.ht-pnl-tip-link') || slot.querySelector('.ht-pnl-tip-total');
+                var keep = keepEl ? Math.ceil(keepEl.getBoundingClientRect().bottom - band.top + 8) : 120;
+                var cap = Math.max(keep, Math.floor(floor - Math.max(band.top, 0)));
+                if (cap > 40 && slot.scrollHeight > cap + 1) {
+                    slot.style.maxHeight = cap + 'px';
+                    slot.style.overflowY = 'auto';
+                }
             }
         }
         function revealPin() {
-            clampChartBelowBars();
-            var slot = document.getElementById('pnl-pin-slot');
-            var canvas = document.getElementById('pnlChart');
-            if (slot && !slot.hidden && canvas) {
-                var floor = bandFloor();
-                var minTop = Math.ceil(stickyCover()) + 9;
-                var band = slot.getBoundingClientRect();
-                var chart = canvas.getBoundingClientRect();
-                var overflow = band.bottom - floor;
-                if (overflow > 1) {
-                    var room = Math.max(0, chart.top - minTop);
-                    var delta = Math.min(overflow, room);
-                    if (delta > 1) window.scrollBy(0, delta);
-                }
-            }
-            fitBand();
+            layoutPinned();
         }
         function clearSelected() {
             if (selectionIndex == null || !pnlChart) return;
@@ -2995,6 +3002,7 @@
                     canvas.style.cursor = inside ? 'pointer' : 'default';
                 },
                 onClick: function (evt) {
+                    chartClickHandled = true;
                     if (!window.htPnlTooltip) return;
                     var native = evt.native;
                     if (native && native.target && native.target !== pnlChart.canvas
@@ -3199,11 +3207,19 @@
         selectionIndex = pnlChart.data.datasets.length - 1;
         pnlChart.update();
 
-        document.addEventListener('pointerdown', function (ev) {
+        document.addEventListener('click', function (ev) {
+            var handled = chartClickHandled;
+            chartClickHandled = false;
             if (!pinnedIso) return;
+            if (ev.target.closest && ev.target.closest('a')) return;
             var card = document.querySelector('.ht-pnl-tip.is-pinned');
             if (card && card.contains(ev.target)) return;
-            if (ev.target === pnlChart.canvas) return;
+            if (ev.target === pnlChart.canvas && handled) return;
+            clearPin();
+        });
+        document.addEventListener('keydown', function (ev) {
+            if (!pinnedIso || ev.key !== 'Escape') return;
+            ev.preventDefault();
             clearPin();
         });
 

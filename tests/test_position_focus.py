@@ -136,8 +136,10 @@ def test_chart_caption_describes_the_pin_and_keeps_the_chart_anchor():
     assert "display: false" in PAGE
     assert "function stickyCover()" in PAGE
     assert "Math.ceil(stickyCover()) + 9" in PAGE
-    assert "clampChartBelowBars" in PAGE
-    assert "fitBand" in PAGE
+    assert "function layoutPinned()" in PAGE
+    assert "ev.key !== 'Escape'" in PAGE
+    assert "addEventListener('click'" in PAGE
+    assert "addEventListener('pointerdown'" not in PAGE
     assert "padding-left: 4rem" in PAGE
     focus = (ROOT / "app/templates/position_focus.html").read_text()
     assert "body:has(.focus-page) .ht-feedback-fab { display: none; }" in focus
@@ -196,6 +198,34 @@ def test_quiet_date_shows_the_change_and_no_trades():
     assert "No trades on this date." in html
     assert "−$20" in html or "-$20" in html
     assert "Sold the $480 call" not in html
+
+
+def test_reinvested_fractions_are_not_rounded_to_whole_shares():
+    from app.position_story import _raw_event
+
+    def event(qty):
+        return _raw_event({
+            "action": "dividend_reinvest",
+            "quantity": qty,
+            "is_option": False,
+            "trade_symbol": "SCHD",
+            "price": 28.26,
+            "amount": -25.0,
+        })
+
+    assert event(0.8926)["detail"].startswith("0.8926 sh")
+    assert event(0.07)["detail"].startswith("0.07 sh")
+    assert "0 sh" not in event(0.07)["detail"]
+    assert event(35)["detail"].startswith("35 sh")
+    option = _raw_event({
+        "action": "option_buy_to_open",
+        "quantity": 1,
+        "is_option": True,
+        "trade_symbol": "QQQ260515C00480000",
+        "price": 2.0,
+        "amount": -200.0,
+    })
+    assert option["detail"].startswith("1×")
 
 
 def test_trade_page_lists_fills_in_history_order():
