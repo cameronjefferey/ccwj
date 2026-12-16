@@ -39,6 +39,7 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
+from app.chart_links import attach_chart_links, classify_chart_book
 from app.chart_tooltip import format_tip_date, present_tip
 from app.option_formatting import parse_occ as _parse_occ_symbol
 
@@ -406,13 +407,28 @@ def _apply_closed_contract_tiles(stats, fills):
     stats["closed_shorts"] = closed_shorts
 
 
+def _share_qty(q):
+    """Whole shares stay whole. A drip keeps its fraction, up to 4 decimals."""
+    n = abs(float(q or 0))
+    if n < 1e-9:
+        return ""
+    if abs(n - round(n)) < 1e-6:
+        return f"{int(round(n)):,}"
+    return f"{n:,.4f}".rstrip("0").rstrip(".")
+
+
 def _raw_event(fill):
     """The literal fill line shown under the headline (old story format)."""
     verb, kind = _RAW_VERBS[fill["action"]]
     bits = []
     q = fill["quantity"]
     if q:
-        bits.append(f"{abs(q):,.0f}{'×' if fill['is_option'] else ' sh'}")
+        if fill["is_option"]:
+            bits.append(f"{abs(q):,.0f}×")
+        else:
+            shown = _share_qty(q)
+            if shown:
+                bits.append(f"{shown} sh")
     if fill["is_option"] and fill["trade_symbol"]:
         bits.append(fill["trade_symbol"])
     if fill["price"]:
@@ -2458,6 +2474,7 @@ def build_position_story(
     seed_trades_df=None,
     exit_notes=None,
     label_map=None,
+    held=None,
 ):
     """Return ``(story_items, story_markers)``.
 
@@ -2693,6 +2710,12 @@ def build_position_story(
     # the strings that actually render (header chip, card account line,
     # chart tooltip) so a re-sort cannot put the nickname back.
     layout_story_items(story_items, account_labels)
+    attach_chart_links(
+        story_markers,
+        classify_chart_book(
+            fills, label_map=label_map, splits=split_events, held=held,
+        ),
+    )
     _mask_story_account_labels(story_items, story_markers, stats, label_tenants)
     _apply_closed_contract_tiles(stats, fills)
 
@@ -2754,6 +2777,11 @@ def _mask_story_account_labels(story_items, story_markers, stats, label_tenants)
                 tip["label"] = _rewrite(tip["label"])
             if tip.get("acct"):
                 tip["acct"] = _mask(tip["acct"])
+        for trade in marker.get("trades") or []:
+            if trade.get("label"):
+                trade["label"] = _rewrite(trade["label"])
+            if trade.get("acct"):
+                trade["acct"] = _mask(trade["acct"])
 
 
 # ── The mirror: "here's you, in this position" ───────────────────────────

@@ -2115,11 +2115,28 @@ width, wrap the rendered HTML in a 390px iframe and screenshot that.
   bar; and, when at least two early exits were graded, an early-exit
   callout (`symbol_execution_callout`). The day-by-day review stays
   collapsed behind "Show the day-by-day review".
-  Chart↔review choreography is CLICK-driven (deliberate act, not hover
-  strobe): clicking a chart dot opens the review and scrolls/flashes its
-  day; clicking a review day pops the dot's tooltip on the chart (click
-  again to put it away). Leg-filter aware. Pinned by
-  `tests/test_position_story.py`. COPY REGISTER: all user-facing copy is
+  Chart↔review choreography: tapping a chart point pins the value card
+  (date, running total, that day's change) and does not open or scroll
+  the review. The pinned card is in normal flow directly under the
+  plot, above the legend, so the canvas and its points do not move.
+  If the card is below the viewport, the page scrolls down just enough
+  to show it, and stops before a point would sit under the sticky bars.
+  A second tap on the same screen spot, within about a second,
+  dismisses the card and does not follow a link the scroll moved
+  under the finger. After that second, or after the person moves or
+  scrolls, a tap on a link still opens that day or trade. A phone
+  tap keeps the finger's position for the click, so a dense chart
+  selects the day under the finger.
+  The close button dismisses the card. Only a tap on a link navigates.
+  Dismissing, including with Escape or a click elsewhere, does not
+  scroll the page and does not swallow that click. The feedback button
+  hides while a card is pinned.
+  The card links to `/position/<symbol>?day=` for a same-day
+  trade and `?trade=` for a trade that runs longer than one day. The
+  phone back button returns to `#pnl-chart`. Clicking a review day still
+  pops that day's dot on the chart (click again to put it away).
+  Leg-filter aware. Pinned by `tests/test_position_story.py` and
+  `tests/test_position_focus.py`. COPY REGISTER: all user-facing copy is
   deliberately professional/buttoned-up (Aug 2026 revision) — no
   book/story/chapter metaphors; "trade days", "positions", factual
   sentences. Keep new sentences in that register.

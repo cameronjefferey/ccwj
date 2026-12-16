@@ -1109,7 +1109,7 @@ def test_position_page_and_peek_render_when_held_queries_raise():
     def boom(*_a, **_k):
         raise RuntimeError("int_option_marks_daily is not a real table")
 
-    def page_batch(_client, queries):
+    def page_batch(_client, queries, errors=None):
         assert "underlying_closes" not in queries
         assert "option_marks" not in queries
         return {
@@ -1117,7 +1117,7 @@ def test_position_page_and_peek_render_when_held_queries_raise():
             for name in queries
         }
 
-    def peek_batch(_client, queries):
+    def peek_batch(_client, queries, errors=None):
         assert "underlying_closes" not in queries
         assert "option_marks" not in queries
         return {
@@ -1198,7 +1198,7 @@ def test_peek_masks_the_account_and_links_the_chart():
     )
     execution = pd.DataFrame([_row(), second])
 
-    def peek_batch(_client, queries):
+    def peek_batch(_client, queries, errors=None):
         return {
             "summary": _summary_frame(),
             "current": pd.DataFrame([{
