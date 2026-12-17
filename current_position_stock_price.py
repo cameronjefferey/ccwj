@@ -391,6 +391,10 @@ def _main():
             # written back keyed on the broker symbol so downstream joins
             # (``stg_history.underlying_symbol`` → ``stg_daily_prices.symbol``)
             # don't need to know about the Yahoo translation.
+            # Stamp the request's START time. A request begun before the
+            # 4:15 ET settlement boundary can still return an intraday bar
+            # even if this long-running batch finishes after the boundary.
+            fetch_started_at = datetime.now(_NY)
             hist, ticker, yahoo_sym = _fetch_history_for_symbol(
                 symbol, start_date, end_date, crypto_symbols
             )
@@ -474,7 +478,13 @@ def _main():
             hist.rename(columns={"Date": "date", "Close": "close_price", "Dividends": "dividend"}, inplace=True)
 
             # Ensure we're only keeping data from on/after position_open_date
-            hist = hist[hist["date"].dt.date >= row["position_open_date"]]
+            hist = hist[
+                hist["date"].dt.date >= row["position_open_date"]
+            ].copy()
+            hist["close_is_final"] = [
+                close_is_final(bar_date, fetch_started_at)
+                for bar_date in hist["date"]
+            ]
 
             all_data.append(hist)
         except Exception as e:
@@ -494,10 +504,6 @@ def _main():
         # user_id round-trips through pandas as object/Int64; coerce to nullable Int64
         # so BigQuery loads it cleanly as INT64 NULLABLE alongside legacy NULL rows.
         final_df["user_id"] = pd.to_numeric(final_df["user_id"], errors="coerce").astype("Int64")
-        fetched_at = datetime.now(_NY)
-        final_df["close_is_final"] = [
-            close_is_final(bar_date, fetched_at) for bar_date in final_df["date"]
-        ]
         final_df = final_df[[
             "account", "user_id", "symbol", "date", "close_price", "dividend",
             "close_is_final",
