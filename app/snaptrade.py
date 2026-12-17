@@ -4187,7 +4187,10 @@ def _fetch_recent_orders(
     return _order_rows(resp)
 
 
-def _fetch_account_orders(client, snap_user_id, snap_secret, account_id, state="all", days=30):
+def _fetch_account_orders(
+    client, snap_user_id, snap_secret, account_id,
+    state="all", days=30, *, raise_on_error=False,
+):
     """Orders outside the 24-hour recent window.
 
     ``state=all`` is open, executed, cancelled, and rejected. ``days``
@@ -4211,6 +4214,8 @@ def _fetch_account_orders(client, snap_user_id, snap_secret, account_id, state="
         _log_snaptrade_sync_error(
             "orders", "get_user_account_orders", account_id, exc,
         )
+        if raise_on_error:
+            raise
         return []
     return _order_rows(resp)
 
