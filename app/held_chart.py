@@ -208,6 +208,12 @@ def build_held_charts(execution_df, prices_df, marks_df=None, *,
     """
     if execution_df is None or getattr(execution_df, "empty", True):
         return []
+    # Position review and Overview audit the same exit-quality rows before
+    # displaying their counterfactual dollars. Keep the table, leg column,
+    # and peek drawer on that audited contract grain too; legacy rows can
+    # otherwise carry a share-count quantity or a second 100x cash factor.
+    from app.execution_quality import audit_verdict_frame
+    execution_df = audit_verdict_frame(execution_df)
     prices = _price_map(prices_df)
     marks = _marks_index(marks_df)
     charts = []

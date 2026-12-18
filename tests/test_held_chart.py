@@ -72,6 +72,34 @@ def test_pnl_if_held_is_realized_minus_expiry_delta():
     assert pnl_if_held(10.0, None) is None
 
 
+def test_held_chart_audits_legacy_share_quantity_before_displaying_dollars():
+    """If-held must use the same multiplier audit as execution review."""
+    row = _row(
+        option_strike=1000.0,
+        contracts=100.0,
+        realized_pnl=55.0,
+        cost_to_close=0.0,
+        proceeds_from_close=3267.0,
+        close_price=32.67,
+        underlying_close_at_expiry=1074.89,
+        intrinsic_at_expiry=74.89,
+        early_close_vs_expiry_delta=-745633.0,
+    )
+    chart = build_held_charts(
+        pd.DataFrame([row]),
+        _prices([
+            (row["open_date"], 1050.0),
+            (row["close_date"], 1060.0),
+            (row["option_expiry"], 1074.89),
+        ]),
+    )[0]
+
+    assert chart["contracts"] == 1
+    assert chart["difference"] == -4222.0
+    assert chart["pnl_if_held"] == 4277.0
+    assert chart["close_price"] == 32.67
+
+
 def test_rklb_seven_call_difference_is_close_cash_versus_settlement():
     """One RKLB $7 call, expiry intrinsic $17, warehouse delta −$61,637.
 
