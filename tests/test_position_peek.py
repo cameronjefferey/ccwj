@@ -108,6 +108,36 @@ def test_compose_drops_expired_option_lots():
     assert out["holdings"] == []
 
 
+def test_peek_crypto_holding_uses_the_seed_asset_name():
+    summary = pd.DataFrame([
+        _summary(
+            symbol="LINK", strategy="Crypto",
+            company_name="Interlink Electronics, Inc.",
+        ),
+    ])
+    with app.test_request_context("/"):
+        out = compose_position_peek(
+            "LINK", summary, pd.DataFrame(), today=date(2026, 8, 31),
+        )
+    assert out["strategies"] == ["Crypto"]
+    assert out["company_name"] == "Chainlink"
+    assert out["total_pnl"] == 1200.0
+
+
+def test_peek_sei_equity_keeps_the_stock_company_name():
+    summary = pd.DataFrame([
+        _summary(
+            symbol="SEI", strategy="Buy and Hold",
+            company_name="Solaris Energy Infrastructure, Inc.",
+        ),
+    ])
+    with app.test_request_context("/"):
+        out = compose_position_peek(
+            "SEI", summary, pd.DataFrame(), today=date(2026, 8, 31),
+        )
+    assert out["company_name"] == "Solaris Energy Infrastructure, Inc."
+
+
 def test_compose_empty_frames_still_identifies_symbol():
     with app.test_request_context("/"):
         out = compose_position_peek("ASTS", pd.DataFrame(), pd.DataFrame())

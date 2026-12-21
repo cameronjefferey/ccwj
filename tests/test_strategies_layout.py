@@ -42,6 +42,14 @@ def test_strategies_story_order_is_headline_then_cards_then_collapsed_rest():
     assert "scoped_url('positions'" in PAGE
 
 
+def test_average_days_held_uses_singular_day():
+    cards = PAGE.split('class="strat-cards"', 1)[1].split('id="strategy-focus"', 1)[0]
+    assert "Average days held" in cards
+    assert '_avg_days = "%.0f"|format(s.avg_days)|int' in cards
+    assert "{{ _avg_days }} day{{ '' if _avg_days == 1 else 's' }}" in cards
+    assert '{{ "%.0f"|format(s.avg_days) }} days' not in cards
+
+
 def test_collected_means_premium_received_and_net_is_labeled_net():
     assert "term('Collected')" in PAGE
     assert "Premium received." in PAGE

@@ -5,10 +5,16 @@ shows up as a sector card and a fit-matrix column. Map symbols we can
 identify (broad ETFs, sector ETFs, crypto) and label the rest
 ``Unclassified``, which sorts after every named sector.
 
-A real sector from the warehouse is left alone. This is a display remap,
-not a dbt change, so the page updates without a warehouse rebuild.
+A real sector from the warehouse is left alone, except when the row's
+strategy is Crypto. yfinance keys off the ticker, so a crypto holding
+whose ticker matches a listed stock (LINK, USDC) otherwise inherits that
+stock's sector. The strategy is the holding's identity; the ticker alone
+is not — SEI is Solaris Energy on this book, and those rows stay Energy.
+This is a display remap, not a dbt change, so the page updates without a
+warehouse rebuild.
 """
 
+import csv
 from pathlib import Path
 
 UNCLASSIFIED = "Unclassified"
@@ -83,26 +89,81 @@ _RENAMED_SYMBOLS = {
 }
 
 
-def _load_crypto_symbols():
-    path = Path(__file__).resolve().parents[1] / "dbt" / "seeds" / "crypto_symbols.csv"
-    found = set()
+def _crypto_seed_path():
+    return Path(__file__).resolve().parents[1] / "dbt" / "seeds" / "crypto_symbols.csv"
+
+
+def _load_crypto_seed():
+    """Return (symbols, notes) from the crypto seed. Notes are the asset names."""
+    symbols = set()
+    notes = {}
+    path = _crypto_seed_path()
     try:
-        lines = path.read_text().splitlines()
+        with path.open(newline="") as handle:
+            reader = csv.DictReader(handle)
+            for row in reader:
+                symbol = str(row.get("symbol") or "").strip().upper()
+                if not symbol:
+                    continue
+                symbols.add(symbol)
+                note = str(row.get("note") or "").strip()
+                if note:
+                    notes[symbol] = note
     except OSError:
-        return frozenset()
-    for i, line in enumerate(lines):
-        if i == 0 or not line.strip():
-            continue
-        found.add(line.split(",")[0].strip().upper())
-    return frozenset(found)
+        return frozenset(), {}
+    return frozenset(symbols), notes
 
 
-CRYPTO_SYMBOLS = _load_crypto_symbols()
+CRYPTO_SYMBOLS, CRYPTO_ASSET_NAMES = _load_crypto_seed()
 
 
 def is_unclassified(value) -> bool:
     """True for blank, Unknown, Unclassified, and the same sentinels."""
     return str(value or "").strip().lower() in _SENTINELS
+
+
+def _strategy_text(strategy) -> str:
+    """Normalize a strategy cell. Blank and NaN are missing, not a label."""
+    if strategy is None:
+        return ""
+    try:
+        if strategy != strategy:  # NaN
+            return ""
+    except Exception:
+        pass
+    text = str(strategy).strip()
+    if text.lower() in {"", "nan", "none", "null"}:
+        return ""
+    return text
+
+
+def is_crypto_strategy(strategy) -> bool:
+    """True when the row's strategy is Crypto. Ticker is not consulted."""
+    return _strategy_text(strategy).lower() == "crypto"
+
+
+def strategies_are_crypto(strategies) -> bool:
+    """True when every named strategy is Crypto. Empty input is not crypto."""
+    names = [_strategy_text(s) for s in (strategies or [])]
+    names = [n for n in names if n]
+    return bool(names) and all(is_crypto_strategy(n) for n in names)
+
+
+def crypto_asset_name(symbol):
+    """Seed note for a crypto ticker, or None. Does not invent a name."""
+    return CRYPTO_ASSET_NAMES.get(str(symbol or "").strip().upper())
+
+
+def display_company_name(symbol, company_name, strategy=None):
+    """Company name for display.
+
+    A Crypto-strategy holding must not show the colliding stock's issuer.
+    Use the seed note when that ticker is on the crypto list; otherwise
+    omit the name. Non-crypto rows keep the warehouse company name.
+    """
+    if is_crypto_strategy(strategy):
+        return crypto_asset_name(symbol) or ""
+    return company_name
 
 
 def canonical_sector_param(value) -> str:
@@ -119,12 +180,18 @@ def canonical_sector_param(value) -> str:
     return text
 
 
-def classify_symbol(symbol, sector, subsector=None):
+def classify_symbol(symbol, sector, subsector=None, strategy=None):
     """Return ``(sector, subsector)`` for display.
 
-    A populated warehouse sector wins. Missing sectors fall through to
-    the ETF map, then the crypto list, then Unclassified.
+    A Crypto strategy displays as Crypto even when the warehouse sector
+    is populated. Otherwise a populated warehouse sector wins. Missing
+    sectors fall through to the ETF map, then the crypto list, then
+    Unclassified. The ticker crypto list only fills a missing sector
+    when the caller has no strategy; a non-Crypto strategy is not
+    remapped from the ticker.
     """
+    if is_crypto_strategy(strategy):
+        return "Crypto", "Crypto"
     sym = str(symbol or "").strip().upper()
     sec_missing = is_unclassified(sector)
     sub_missing = is_unclassified(subsector)
@@ -134,14 +201,26 @@ def classify_symbol(symbol, sector, subsector=None):
     mapped = _ETF_SECTORS.get(sym) or _RENAMED_SYMBOLS.get(sym)
     if mapped:
         return mapped
-    if sym in CRYPTO_SYMBOLS:
+    if not _strategy_text(strategy) and sym in CRYPTO_SYMBOLS:
         return "Crypto", "Crypto"
     sub = UNCLASSIFIED if sub_missing else str(subsector).strip()
     return UNCLASSIFIED, sub
 
 
-def apply_sector_labels(df, symbol_col="symbol", sector_col="sector", subsector_col="subsector"):
-    """Relabel sector / subsector columns in place-safe copy. No-op without a symbol column."""
+def apply_sector_labels(
+    df,
+    symbol_col="symbol",
+    sector_col="sector",
+    subsector_col="subsector",
+    strategy_col="strategy",
+):
+    """Relabel sector / subsector columns in place-safe copy. No-op without a symbol column.
+
+    When ``strategy_col`` is present, a Crypto strategy remaps that row
+    to Crypto. Frames with no strategy column keep the previous rule:
+    a populated warehouse sector wins, and the ticker list only fills a
+    missing sector.
+    """
     if df is None or getattr(df, "empty", True):
         return df
     if symbol_col not in getattr(df, "columns", []):
@@ -152,10 +231,13 @@ def apply_sector_labels(df, symbol_col="symbol", sector_col="sector", subsector_
     symbols = out[symbol_col].tolist()
     sectors = out[sector_col].tolist() if sector_col in out.columns else [None] * len(out)
     subs = out[subsector_col].tolist() if subsector_col in out.columns else [None] * len(out)
+    strategies = (
+        out[strategy_col].tolist() if strategy_col in out.columns else [None] * len(out)
+    )
     new_sec = []
     new_sub = []
-    for sym, sec, sub in zip(symbols, sectors, subs):
-        ns, nsub = classify_symbol(sym, sec, sub)
+    for sym, sec, sub, strat in zip(symbols, sectors, subs, strategies):
+        ns, nsub = classify_symbol(sym, sec, sub, strategy=strat)
         new_sec.append(ns)
         new_sub.append(nsub)
     if sector_col in out.columns:
