@@ -498,15 +498,7 @@ def _make_vertical(short, long, short_meta, long_meta):
     # % kept is the result divided by the net credit, not the short
     # leg's gross premium. A spread that expires worthless kept 100%
     # of the credit that was actually at risk.
-    # A few dollars of net credit against a large gross premium is
-    # not the capital at risk. Below 10% of the gross, use the gross
-    # so the percent stays readable.
-    gross = collected if collected >= 0.01 else protection
-    net_is_dust = gross >= 0.01 and abs(net) < 0.10 * gross
-    if net_is_dust:
-        basis = gross
-        direction = "Bought" if net < 0 else "Sold"
-    elif net >= 0.01:
+    if net >= 0.01:
         basis = net
         direction = "Sold"
     elif net <= -0.01:

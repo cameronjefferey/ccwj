@@ -255,22 +255,20 @@ def test_credit_spread_kept_uses_the_net_credit():
     assert grouped[0]["net_credit"] == 380
     assert grouped[0]["return_pct"] == 100.0
     assert grouped[0]["direction"] == "Sold"
-    # Net credit of $10 on $500 gross is 2% of the premium. That is
-    # too small to be the basis, so the percent uses the gross.
+    # Even a narrow net credit uses the actual credit as the basis.
     dust_short = {**short, "pnl": 500, "premium_received": 500}
     dust_long = {**long, "pnl": -490, "premium_paid": 490}
     dust = group_vertical_spreads([dust_short, dust_long])
     assert dust[0]["net_credit"] == 10
-    assert dust[0]["return_pct"] == 2.0
+    assert dust[0]["return_pct"] == 100.0
     assert dust[0]["direction"] == "Sold"
-    # A net debit that is tiny next to the gross stays a debit.
-    # The percent uses the gross; the label does not flip to Sold.
+    # A narrow net debit likewise uses the debit, and stays a debit.
     debit_short = {**short, "pnl": 500, "premium_received": 500}
     debit_long = {**long, "pnl": -540, "premium_paid": 540}
     debit = group_vertical_spreads([debit_short, debit_long])
     assert debit[0]["net_credit"] == -40
     assert debit[0]["direction"] == "Bought"
-    assert debit[0]["return_pct"] == -8.0
+    assert debit[0]["return_pct"] == -100.0
 
 
 def test_ambiguous_same_day_reentry_stays_one_reconciled_outcome():
