@@ -273,7 +273,7 @@ def test_credit_spread_kept_uses_the_net_credit():
     assert debit[0]["return_pct"] == -8.0
 
 
-def test_same_day_reentry_pairs_in_a_stable_order_and_is_marked_estimated():
+def test_ambiguous_same_day_reentry_stays_one_reconciled_outcome():
     symbol = "SPXW  260302C06000000"
     fills_a = [
         {"action": "option_buy_to_open", "trade_date": "2026-03-02",
@@ -299,13 +299,40 @@ def test_same_day_reentry_pairs_in_a_stable_order_and_is_marked_estimated():
     }
     first = split_option_lots({**parent, "raw_trades": list(fills_a)})
     second = split_option_lots({**parent, "raw_trades": list(reversed(fills_a))})
-    # No clock on the fills, so each open pairs with the closest close
-    # price. Reversing the warehouse order does not change the pairs.
-    # 2.00 with 2.50 is +50; 3.00 with 4.00 is +100. The sum stays +150.
-    assert [round(row["pnl"], 2) for row in first] == [50.0, 100.0]
-    assert [round(row["pnl"], 2) for row in second] == [50.0, 100.0]
-    assert all(row.get("pairing_estimated") for row in first)
-    assert round(sum(row["pnl"] for row in first), 2) == 150
+    # There is no clock or order id, so two round trips and four partial
+    # executions have the same shape. Do not invent which close belongs
+    # to which open; the contract-level result is the only proven unit.
+    assert first == [parent | {"raw_trades": fills_a}]
+    assert second == [parent | {"raw_trades": list(reversed(fills_a))}]
+
+
+def test_same_day_partial_fills_do_not_inflate_trade_count():
+    symbol = "SPXW  260302C06000000"
+    fills = [
+        {"action": "option_buy_to_open", "trade_date": "2026-03-02",
+         "quantity": 4, "price": 2.0, "amount": -800},
+        {"action": "option_buy_to_open", "trade_date": "2026-03-02",
+         "quantity": 6, "price": 2.0, "amount": -1200},
+        {"action": "option_sell_to_close", "trade_date": "2026-03-02",
+         "quantity": 4, "price": 3.0, "amount": 1200},
+        {"action": "option_sell_to_close", "trade_date": "2026-03-02",
+         "quantity": 6, "price": 3.0, "amount": 1800},
+    ]
+    parent = {
+        "type": "option",
+        "direction": "Bought",
+        "trade_symbol": symbol,
+        "quantity": 10,
+        "pnl": 1000,
+        "premium_paid": 2000,
+        "premium_received": 0,
+        "open_date": "2026-03-02",
+        "close_date": "2026-03-02",
+        "close_type": "Closed",
+        "raw_trades": fills,
+    }
+
+    assert split_option_lots(parent) == [parent]
 
 
 def test_uneven_spread_day_stays_one_result():
