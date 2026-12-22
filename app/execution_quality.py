@@ -879,6 +879,17 @@ def _structure_sentence(members):
 def _leg_qty(row) -> float:
     qty = _num(row.get("contracts"))
     if qty is None or qty <= 0:
+        direction = str(row.get("direction") or "")
+        if direction == "Sold":
+            qty = _num(row.get("contracts_sold_to_open"))
+        elif direction == "Bought":
+            qty = _num(row.get("contracts_bought_to_open"))
+        else:
+            qty = max(
+                _num(row.get("contracts_sold_to_open")) or 0,
+                _num(row.get("contracts_bought_to_open")) or 0,
+            )
+    if qty is None or qty <= 0:
         return 1.0
     return abs(qty)
 
@@ -925,6 +936,80 @@ def _pair_vertical_legs(members):
     return groups
 
 
+def _vertical_group_qty(members):
+    """Contract count for a complete vertical, else ``None``."""
+    if len(members) < 2:
+        return None
+    quantities = [_leg_qty(member) for member in members]
+    if max(quantities) - min(quantities) > 1e-6:
+        return None
+    return quantities[0]
+
+
+def _condor_episodes_match(call, put):
+    """True when two verticals have evidence they belong to one condor."""
+    members = list(call) + list(put)
+    tagged = {
+        str(member.get("strategy") or "").strip() for member in members
+    }
+    if tagged == {"Iron Condor"}:
+        return True
+    opened = {
+        str(member.get("open_date") or "")[:10] for member in members
+    } - {""}
+    return len(opened) == 1
+
+
+def _combine_condor_verticals(verticals):
+    """Recombine same-size call and put verticals into iron condors.
+
+    ``_pair_vertical_legs`` has to run first so unrelated same-day long
+    call/put scalps stay standalone. Once both sides have a defined-risk
+    vertical, equal contract counts are the structural evidence that the
+    four legs are one condor. Unequal sides remain two vertical groups.
+    """
+    calls = [
+        group for group in verticals
+        if {_option_side(member) for member in group} == {"C"}
+    ]
+    puts = [
+        group for group in verticals
+        if {_option_side(member) for member in group} == {"P"}
+    ]
+    others = [
+        group for group in verticals
+        if {_option_side(member) for member in group} not in ({"C"}, {"P"})
+    ]
+    unused_puts = set(range(len(puts)))
+    combined = []
+    used_calls = set()
+    for call_index, call in enumerate(calls):
+        call_qty = _vertical_group_qty(call)
+        if call_qty is None:
+            continue
+        same_size = [
+            put_index for put_index in unused_puts
+            if (
+                _vertical_group_qty(puts[put_index]) is not None
+                and abs(_vertical_group_qty(puts[put_index]) - call_qty) < 1e-6
+                and _condor_episodes_match(call, puts[put_index])
+            )
+        ]
+        if not same_size:
+            continue
+        put_index = min(same_size)
+        unused_puts.remove(put_index)
+        used_calls.add(call_index)
+        combined.append(call + puts[put_index])
+    combined.extend(
+        call for call_index, call in enumerate(calls)
+        if call_index not in used_calls
+    )
+    combined.extend(puts[put_index] for put_index in sorted(unused_puts))
+    combined.extend(others)
+    return combined
+
+
 def _cluster_structure_groups(records):
     """Partition same-(tenant, symbol, expiry) rows into spreads or
     standalone contracts.
@@ -948,10 +1033,11 @@ def _cluster_structure_groups(records):
             # is not that wing (Long Call / Long Put) stays a scalp. A
             # spread's long leg stays with the short.
             paired = _pair_vertical_legs(members)
+            verticals = [group for group in paired if len(group) >= 2]
+            groups.extend(_combine_condor_verticals(verticals))
             loose = []
             for group in paired:
                 if len(group) >= 2:
-                    groups.append(group)
                     continue
                 # Not the matched wing. A same-day long buy stays a
                 # single even if a stale Call Spread tag is still on it.
