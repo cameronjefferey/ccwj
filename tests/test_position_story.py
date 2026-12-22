@@ -129,8 +129,9 @@ def test_same_day_expiry_is_not_a_roll():
     assert "Rolled" not in _headlines(items)
     from pathlib import Path
     rolls = Path("dbt/models/intermediate/int_option_rolls.sql").read_text()
-    assert "old_open_date is distinct from c.old_expiry" in rolls
-    assert "new_open_date is distinct from o.new_expiry" in rolls
+    assert "and not (" in rolls
+    assert "c.old_open_date is not distinct from c.old_expiry" in rolls
+    assert "o.new_open_date is not distinct from o.new_expiry" in rolls
 
 
 def test_overnight_close_then_same_day_reentry_keeps_two_outcomes():
