@@ -133,6 +133,29 @@ def test_same_day_expiry_is_not_a_roll():
     assert "new_open_date is distinct from o.new_expiry" in rolls
 
 
+def test_overnight_close_then_same_day_reentry_keeps_two_outcomes():
+    symbol = "SPXW260302C06000000"
+    df = _trades([
+        (date(2026, 3, 1), "option_buy_to_open", "Call",
+         symbol, 1, 1.0, -100.0),
+        # Warehouse rows have dates but no clock. The carried contract must
+        # close before the same-day reopen, then that new contract closes.
+        (date(2026, 3, 2), "option_buy_to_open", "Call",
+         symbol, 1, 3.0, -300.0),
+        (date(2026, 3, 2), "option_sell_to_close", "Call",
+         symbol, 1, 2.0, 200.0),
+        (date(2026, 3, 2), "option_sell_to_close", "Call",
+         symbol, 1, 2.0, 200.0),
+    ])
+
+    _, _, stats = build_position_story(df, None)
+
+    assert stats["contract_wins"] == 1
+    assert stats["contract_losses"] == 1
+    assert stats["long_wins"] == 1
+    assert stats["long_losses"] == 1
+
+
 def test_roll_up_and_out_detected():
     df = _trades([
         (date(2024, 11, 1), "option_sell_to_open", "Call", "RKLB 241115C00011000", 1, 0.52, 52.0),
