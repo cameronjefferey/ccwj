@@ -783,10 +783,33 @@ def split_option_lots(outcome):
                 or _fill_action(trade) in _EXPIRE_ACTIONS
             )
         ]
-        if len(open_rows) > 1 or len(close_rows) > 1:
+        close_actions_seen = {_fill_action(trade) for trade in close_rows}
+        distinct_partial_close = False
+        if len(open_rows) > 1 and len(close_rows) == 1:
+            close_qty = _fill_qty(close_rows[0])
+            matching_opens = [
+                trade for trade in open_rows
+                if abs(_fill_qty(trade) - close_qty) < 1e-6
+            ]
+            open_prices = {
+                round(_fill_price(trade), 4) for trade in open_rows
+            }
+            distinct_partial_close = (
+                len(matching_opens) == 1
+                and len(open_prices) > 1
+                and close_qty + 1e-6 < sum(_fill_qty(trade) for trade in open_rows)
+            )
+        if (
+            (len(open_rows) > 1 or len(close_rows) > 1)
+            and len(close_actions_seen) <= 1
+            and not distinct_partial_close
+        ):
             # Multiple date-only rows can be either separate round trips or
             # partial executions of one order. Without a clock/order id, the
-            # contract-level result is the only proven outcome.
+            # contract-level result is the only proven outcome. Different
+            # terminal actions, or a uniquely sized close against distinct
+            # opening prices (for example 20 closed + 10 left to expire), are
+            # independently provable and continue through lot allocation.
             return [outcome]
 
     class _Lot:
