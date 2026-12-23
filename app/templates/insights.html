@@ -517,7 +517,13 @@
                 Ask about exit timing, giveback versus peaks, hold time, or other patterns in your closes.
                 Grounded in your trading record. Responses are observations, not financial advice.
             </p>
+            {% if scope_narrowed %}
+            <p class="ins-note">
+                The saved conversation covers your whole book, so it is not shown under this filter.
+            </p>
+            {% endif %}
             <div id="coachThread" class="mb-3">
+                {% if not scope_narrowed %}
                 {% for msg in ask_thread or [] %}
                 {% if msg.role == 'user' %}
                 <div class="mb-2">
@@ -531,16 +537,19 @@
                 </div>
                 {% endif %}
                 {% endfor %}
+                {% endif %}
             </div>
             <form id="coachForm" class="ins-ask-form">
                 <input type="text" id="coachInput" class="form-control form-control-sm"
                        placeholder="Which hold times show up in the giveback?" required>
                 <button type="submit" class="btn btn-sm btn-primary">Ask</button>
             </form>
+            {% if not scope_narrowed %}
             <form id="coachClearForm" method="POST" action="{{ url_for('insights_ask_clear') }}{% if scope_query_string %}?{{ scope_query_string }}{% endif %}" class="mt-2">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button type="submit" class="btn btn-link btn-sm text-muted px-0">Clear conversation</button>
             </form>
+            {% endif %}
             <div id="coachError" class="text-negative small mt-2" style="display:none;"></div>
         </div>
     </details>

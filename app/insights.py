@@ -1135,6 +1135,36 @@ def _insights_scope_narrowed():
         return False
 
 
+def _ask_thread_for_page(user_id, *, scope_narrowed):
+    """Saved Ask AI turns. The thread is whole-book, so a filter hides it."""
+    if scope_narrowed:
+        return []
+    thread = []
+    for msg in get_insight_messages(user_id, limit=_ASK_THREAD_LIMIT):
+        content = msg.get("content") or ""
+        thread.append({
+            "role": msg.get("role"),
+            "content": content,
+            "html": (
+                _md_to_html(content, compact_headings=True)
+                if msg.get("role") == "assistant" else None
+            ),
+        })
+    return thread
+
+
+def _persist_ask_turn(user_id, question, answer_md, model_key, *, scope_narrowed):
+    """Append a turn to the whole-book conversation.
+
+    A filtered question is answered from the scoped brief and is not
+    written into that whole-book thread.
+    """
+    if scope_narrowed:
+        return
+    append_insight_message(user_id, "user", question, model_key)
+    append_insight_message(user_id, "assistant", answer_md, model_key)
+
+
 def _exit_coverage(signals_df):
     """Coverage vs the option-marks window, not lifetime closed.
 
@@ -2056,19 +2086,10 @@ def insights():
     selected_model = resolved_user_model_key(
         current_user.id, get_user_llm_model(current_user.id),
     )
-    ask_thread = []
-    for msg in get_insight_messages(current_user.id, limit=_ASK_THREAD_LIMIT):
-        content = msg.get("content") or ""
-        ask_thread.append({
-            "role": msg.get("role"),
-            "content": content,
-            "html": (
-                _md_to_html(content, compact_headings=True)
-                if msg.get("role") == "assistant" else None
-            ),
-        })
-
     scope_narrowed = _insights_scope_narrowed()
+    ask_thread = _ask_thread_for_page(
+        current_user.id, scope_narrowed=scope_narrowed,
+    )
     paper_only = False
     try:
         from app.paper_accounts import paper_scope_note
@@ -2340,8 +2361,10 @@ def insights_ask():
         if error:
             return jsonify({"error": error}), 500
 
-        append_insight_message(current_user.id, "user", question, model_key)
-        append_insight_message(current_user.id, "assistant", answer_md, model_key)
+        _persist_ask_turn(
+            current_user.id, question, answer_md, model_key,
+            scope_narrowed=_insights_scope_narrowed(),
+        )
         return jsonify({
             "answer_html": str(_md_to_html(answer_md, compact_headings=True)),
             "error": None,
