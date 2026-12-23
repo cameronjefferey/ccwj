@@ -1305,11 +1305,60 @@ def _record_structure_sort_key(row, *, put_side=False) -> tuple:
     )
 
 
+def _record_direction(row) -> str:
+    return str((row or {}).get("direction") or "")
+
+
+def _record_is_vertical(row) -> bool:
+    return bool((row or {}).get("vertical"))
+
+
+def _record_source(row):
+    if (row or {}).get("vertical") and (row or {}).get("legs"):
+        return row["legs"][0]
+    return row or {}
+
+
+def _record_opened_on_expiry(row) -> bool:
+    source = _record_source(row)
+    parsed = parse_occ(source.get("trade_symbol"))
+    if not parsed:
+        return False
+    open_date = str(
+        (row or {}).get("open_date") or source.get("open_date") or ""
+    )[:10]
+    return len(open_date) == 10 and open_date == _expiry_iso(parsed)
+
+
+def _structures_can_pair(call, put) -> bool:
+    """True when a call-side result and a put-side result are one structure.
+
+    Same direction is required: a long call and a short put stay two
+    results. A vertical pairs only with another vertical, so a call
+    spread is not fused with a naked short put. Two bought results
+    opened on their expiry day stay separate scalps.
+    """
+    call_dir = _record_direction(call)
+    put_dir = _record_direction(put)
+    if not call_dir or call_dir != put_dir:
+        return False
+    if _record_is_vertical(call) != _record_is_vertical(put):
+        return False
+    if (
+        call_dir == "Bought"
+        and _record_opened_on_expiry(call)
+        and _record_opened_on_expiry(put)
+    ):
+        return False
+    return True
+
+
 def _pair_structures(calls, puts):
     """Pair a call structure with a put structure of the same size.
 
     Two condors opened the same day stay two results when the contract
-    counts differ. Leftovers stay their own results.
+    counts differ. Direction, vertical shape, and same-day long scalps
+    also have to agree. Leftovers stay their own results.
     """
     calls = sorted(
         calls,
@@ -1332,8 +1381,11 @@ def _pair_structures(calls, puts):
 
         same_size = []
         for index in unused:
+            put = puts[index]
+            if not _structures_can_pair(call, put):
+                continue
             try:
-                put_qty = abs(float(puts[index].get("quantity") or 0))
+                put_qty = abs(float(put.get("quantity") or 0))
             except (TypeError, ValueError):
                 put_qty = 0.0
             if abs(put_qty - call_qty) < 1e-6:
@@ -1397,7 +1449,10 @@ def option_record_from_fills(trades, tenant_ids=None) -> dict:
     """Closed option results counted from raw fills.
 
     A vertical is one result. A same-day call structure plus put
-    structure (iron condor or strangle) is one result. Two lots at the
+    structure (iron condor or strangle) is one result when both sides
+    share a direction and the same vertical shape. A long call and a
+    short put stay two results. Two bought 0DTE scalps stay two
+    results. Two lots at the
     same strikes stay two results. A contract that is still open, only
     partly closed, or closed with no opening fill is left out. A
     partly closed contract stays in the match as a placeholder so only

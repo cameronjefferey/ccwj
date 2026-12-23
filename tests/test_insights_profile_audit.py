@@ -627,6 +627,130 @@ def test_contract_record_condor_pairing_ignores_call_put_row_order():
     assert ordered == reordered == expected
 
 
+def test_option_record_keeps_unrelated_call_and_put_results_separate():
+    """A long call and a short put on the same day are two results."""
+    day = date(2026, 9, 1)
+    expiry = date(2026, 9, 18)
+    fills = [
+        _fill(day, "XYZ", "option_buy_to_open",
+              _occ("XYZ", "260918", "C", 100), 1, -150),
+        _fill(expiry, "XYZ", "option_sell_to_close",
+              _occ("XYZ", "260918", "C", 100), 1, 350),
+        _fill(day, "XYZ", "option_sell_to_open",
+              _occ("XYZ", "260918", "P", 90), 1, 80),
+        _fill(expiry, "XYZ", "option_buy_to_close",
+              _occ("XYZ", "260918", "P", 90), 1, -180),
+    ]
+    # Long call +$200, short put -$100.
+    assert option_record_from_fills(fills) == {
+        "winners": 1, "losers": 1, "zeros": 0, "decided": 2,
+    }
+
+
+def test_option_record_does_not_fuse_a_call_spread_with_a_naked_put():
+    day = date(2026, 9, 1)
+    expiry = date(2026, 9, 18)
+    fills = [
+        _fill(day, "XYZ", "option_sell_to_open",
+              _occ("XYZ", "260918", "C", 100), 1, 200),
+        _fill(day, "XYZ", "option_buy_to_open",
+              _occ("XYZ", "260918", "C", 105), 1, -50),
+        _fill(expiry, "XYZ", "option_buy_to_close",
+              _occ("XYZ", "260918", "C", 100), 1, -700),
+        _fill(expiry, "XYZ", "option_sell_to_close",
+              _occ("XYZ", "260918", "C", 105), 1, 50),
+        _fill(day, "XYZ", "option_sell_to_open",
+              _occ("XYZ", "260918", "P", 90), 1, 300),
+        _fill(expiry, "XYZ", "option_expired",
+              _occ("XYZ", "260918", "P", 90), 1, 0),
+    ]
+    # Call spread about -$500, short put +$300.
+    assert option_record_from_fills(fills) == {
+        "winners": 1, "losers": 1, "zeros": 0, "decided": 2,
+    }
+
+
+def test_option_record_keeps_same_day_long_call_and_put_scalps_separate():
+    day = date(2026, 9, 18)
+    fills = [
+        _fill(day, "XYZ", "option_buy_to_open",
+              _occ("XYZ", "260918", "C", 100), 1, -100),
+        _fill(day, "XYZ", "option_sell_to_close",
+              _occ("XYZ", "260918", "C", 100), 1, 300),
+        _fill(day, "XYZ", "option_buy_to_open",
+              _occ("XYZ", "260918", "P", 90), 1, -250),
+        _fill(day, "XYZ", "option_sell_to_close",
+              _occ("XYZ", "260918", "P", 90), 1, 50),
+    ]
+    # 0DTE long call +$200 and 0DTE long put -$200.
+    assert option_record_from_fills(fills) == {
+        "winners": 1, "losers": 1, "zeros": 0, "decided": 2,
+    }
+
+
+def test_option_record_keeps_short_strangle_as_one_result():
+    day = date(2026, 9, 1)
+    expiry = date(2026, 9, 18)
+    fills = [
+        _fill(day, "XYZ", "option_sell_to_open",
+              _occ("XYZ", "260918", "C", 110), 1, 120),
+        _fill(expiry, "XYZ", "option_expired",
+              _occ("XYZ", "260918", "C", 110), 1, 0),
+        _fill(day, "XYZ", "option_sell_to_open",
+              _occ("XYZ", "260918", "P", 90), 1, 80),
+        _fill(expiry, "XYZ", "option_expired",
+              _occ("XYZ", "260918", "P", 90), 1, 0),
+    ]
+    assert option_record_from_fills(fills) == {
+        "winners": 1, "losers": 0, "zeros": 0, "decided": 1,
+    }
+
+
+def test_option_record_keeps_equal_iron_condor_as_one_result():
+    day = date(2026, 9, 28)
+    expiry = date(2026, 10, 16)
+    fills = [
+        _fill(day, "SPX", "option_sell_to_open",
+              _occ("SPX", "261016", "C", 5000), 1, 150),
+        _fill(day, "SPX", "option_buy_to_open",
+              _occ("SPX", "261016", "C", 5010), 1, -40),
+        _fill(day, "SPX", "option_sell_to_open",
+              _occ("SPX", "261016", "P", 4800), 1, 120),
+        _fill(day, "SPX", "option_buy_to_open",
+              _occ("SPX", "261016", "P", 4790), 1, -30),
+        _fill(expiry, "SPX", "option_expired",
+              _occ("SPX", "261016", "C", 5000), 1, 0),
+        _fill(expiry, "SPX", "option_expired",
+              _occ("SPX", "261016", "C", 5010), 1, 0),
+        _fill(expiry, "SPX", "option_expired",
+              _occ("SPX", "261016", "P", 4800), 1, 0),
+        _fill(expiry, "SPX", "option_expired",
+              _occ("SPX", "261016", "P", 4790), 1, 0),
+    ]
+    assert option_record_from_fills(fills) == {
+        "winners": 1, "losers": 0, "zeros": 0, "decided": 1,
+    }
+
+
+def test_option_record_keeps_multi_day_long_strangle_as_one_result():
+    day = date(2026, 9, 1)
+    expiry = date(2026, 9, 18)
+    fills = [
+        _fill(day, "XYZ", "option_buy_to_open",
+              _occ("XYZ", "260918", "C", 110), 1, -200),
+        _fill(expiry, "XYZ", "option_sell_to_close",
+              _occ("XYZ", "260918", "C", 110), 1, 350),
+        _fill(day, "XYZ", "option_buy_to_open",
+              _occ("XYZ", "260918", "P", 90), 1, -180),
+        _fill(expiry, "XYZ", "option_sell_to_close",
+              _occ("XYZ", "260918", "P", 90), 1, 50),
+    ]
+    # Long call +$150 and long put -$130 net to one +$20 result.
+    assert option_record_from_fills(fills) == {
+        "winners": 1, "losers": 0, "zeros": 0, "decided": 1,
+    }
+
+
 def test_profile_contract_record_comes_from_fills_not_per_leg_fingerprint():
     from tests.test_trader_story import _BOOK_SUMMARY, _BOOK_TRADES, _book
     novel = compose_novel(_book(), _BOOK_TRADES)
