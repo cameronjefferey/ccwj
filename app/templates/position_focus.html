@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+
+{% block head %}
+<style>
+    .focus-page {
+        max-width: 40rem;
+        margin: 0 auto;
+        padding: 1rem 1rem 7rem;
+        color: var(--ht-ink, #e8edf7);
+    }
+    /* The floating feedback button covers the last row's status
+       (Expired, Bought to close) in the first viewport. This page is a
+       short drill-in; feedback stays on the position page. */
+    body:has(.focus-page) .ht-feedback-fab { display: none; }
+    .focus-back {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        margin-bottom: .75rem;
+        color: var(--ht-blue, #5b8cff);
+        font-weight: 650;
+        text-decoration: none;
+    }
+    .focus-back:hover { text-decoration: underline; }
+    .focus-symbol {
+        font-size: 1.6rem;
+        font-weight: 700;
+        letter-spacing: -.02em;
+        margin: 0;
+    }
+    .focus-when {
+        margin: .2rem 0 1rem;
+        color: var(--ht-muted, #8a97b1);
+    }
+    .focus-card {
+        background: var(--ht-surface, #121826);
+        border: 1px solid var(--ht-line, #243049);
+        border-radius: 12px;
+        padding: .9rem 1rem;
+        margin-bottom: .75rem;
+    }
+    .focus-kicker {
+        font-size: .72rem;
+        letter-spacing: .04em;
+        text-transform: uppercase;
+        color: var(--ht-muted, #8a97b1);
+        margin-bottom: .15rem;
+    }
+    .focus-num {
+        font-family: "JetBrains Mono", ui-monospace, monospace;
+        font-variant-numeric: tabular-nums;
+        font-weight: 650;
+        font-size: 1.25rem;
+    }
+    .focus-pos { color: var(--gain); }
+    .focus-neg { color: var(--loss); }
+    .focus-line { margin: 0 0 .55rem; line-height: 1.45; }
+    .focus-fill {
+        display: flex;
+        gap: .5rem;
+        align-items: baseline;
+        justify-content: space-between;
+        padding: .35rem 0;
+        border-top: 1px solid var(--ht-line, #243049);
+        font-size: .92rem;
+    }
+    a.focus-trade {
+        color: var(--ht-blue, #5b8cff);
+        text-decoration: none;
+        font-weight: 650;
+    }
+    a.focus-trade:hover { text-decoration: underline; }
+    .focus-fill-main { min-width: 0; }
+    .focus-verb { font-weight: 650; margin-right: .35rem; }
+    .focus-day-label {
+        margin: .85rem 0 .25rem;
+        color: var(--ht-muted, #8a97b1);
+        font-size: .85rem;
+    }
+    .focus-empty { color: var(--ht-muted, #8a97b1); margin: 0; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="focus-page">
+    <a class="focus-back" href="{{ back_href }}">&larr; Back to chart</a>
+    <h1 class="focus-symbol">{{ symbol }}</h1>
+    {% if heading %}
+    <p class="focus-when">{{ heading }}</p>
+    {% endif %}
+
+    {% if message %}
+    <div class="focus-card">
+        <p class="focus-empty">{{ message }}</p>
+    </div>
+    {% endif %}
+
+    {% if change %}
+    <div class="focus-card">
+        <div class="focus-kicker">That day&rsquo;s change</div>
+        <div class="focus-num {% if change.startswith('+') %}focus-pos{% elif change.startswith('−') or change.startswith('-') %}focus-neg{% endif %}">{{ change }}</div>
+    </div>
+    {% endif %}
+
+    {% if net is not none %}
+    <div class="focus-card">
+        <div class="focus-kicker">{{ net_label }}</div>
+        <div class="focus-num {% if net > 0 %}focus-pos{% elif net < 0 %}focus-neg{% endif %}">{{ money(net, signed=True) }}</div>
+    </div>
+    {% endif %}
+
+    {% if day_item %}
+    <div class="focus-card">
+        {% for line in day_item.headlines or [] %}
+        <p class="focus-line">{{ line }}</p>
+        {% endfor %}
+        {% for event in day_item.events or [] %}
+        <div class="focus-fill">
+            <div class="focus-fill-main">
+                <span class="focus-verb">{{ event.verb }}</span>
+                {% if event.detail %}<span>{{ event.detail }}</span>{% endif %}
+            </div>
+            {% if event.amount %}
+            <span class="focus-num {% if event.amount > 0 %}focus-pos{% elif event.amount < 0 %}focus-neg{% endif %}">{{ money(event.amount, signed=True) }}</span>
+            {% endif %}
+        </div>
+        {% endfor %}
+        {% if not day_item.headlines and not day_item.events %}
+        <p class="focus-empty">No trades on this date.</p>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    {% if day_trades %}
+    <div class="focus-card">
+        <div class="focus-kicker">Trades</div>
+        {% for trade in day_trades %}
+        <a class="focus-fill focus-trade" href="{{ trade.href }}">{{ trade.label }}</a>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    {% for bucket in trade_days or [] %}
+    <div class="focus-card">
+        <div class="focus-day-label">{{ bucket.label }}</div>
+        {% for event in bucket.events %}
+        <div class="focus-fill">
+            <div class="focus-fill-main">
+                <span class="focus-verb">{{ event.verb }}</span>
+                {% if event.detail %}<span>{{ event.detail }}</span>{% endif %}
+            </div>
+            {% if event.amount %}
+            <span class="focus-num {% if event.amount > 0 %}focus-pos{% elif event.amount < 0 %}focus-neg{% endif %}">{{ money(event.amount, signed=True) }}</span>
+            {% endif %}
+        </div>
+        {% endfor %}
+    </div>
+    {% endfor %}
+</div>
+{% endblock %}
