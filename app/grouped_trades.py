@@ -1163,7 +1163,9 @@ def attach_sectors(units, labeled_df) -> list[dict]:
         if symbol in lookup:
             unit["sector"], unit["subsector"] = lookup[symbol]
         else:
-            unit["sector"], unit["subsector"] = classify_symbol(symbol, None, None)
+            unit["sector"], unit["subsector"] = classify_symbol(
+                symbol, None, None, strategy=unit.get("strategy"),
+            )
     return units
 
 

@@ -357,7 +357,8 @@
                 {% if s.show_avg_hold|default(false) and s.avg_days > 0 %}
                 <div>
                     <div class="sc-stat-label">Average days held</div>
-                    <div class="sc-stat-value">{{ "%.0f"|format(s.avg_days) }} days</div>
+                    {% set _avg_days = "%.0f"|format(s.avg_days)|int %}
+                    <div class="sc-stat-value">{{ _avg_days }} day{{ '' if _avg_days == 1 else 's' }}</div>
                 </div>
                 {% endif %}
                 {% if s.premium_received %}

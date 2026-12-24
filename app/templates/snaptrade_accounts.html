@@ -180,7 +180,8 @@
                     <div class="who">
                         <div class="acct-name">{{ heading }}</div>
                         {% if show_label %}
-                        <div class="acct-meta">{{ c.account_name | account_label(c.tenant_id) }}</div>
+                        {# Do not pass tenant_id: account_label would repeat the nickname. #}
+                        <div class="acct-meta">{{ c.account_name | privacy_hide }}</div>
                         {% endif %}
                         {% set mask = c.account_number_masked | account_mask %}
                         {% if mask %}

@@ -3960,9 +3960,23 @@ def position_detail(symbol):
 
     symbol_sector = _first_nonempty(summary_df, "sector") or _first_nonempty(current_df, "sector")
     symbol_subsector = _first_nonempty(summary_df, "subsector") or _first_nonempty(current_df, "subsector")
-    from app.sector_labels import classify_symbol
-    symbol_sector, symbol_subsector = classify_symbol(symbol, symbol_sector, symbol_subsector)
+    from app.sector_labels import (
+        classify_symbol,
+        display_company_name,
+        strategies_are_crypto,
+    )
+    page_strategies = []
+    if summary_df is not None and not summary_df.empty and "strategy" in summary_df.columns:
+        page_strategies = summary_df["strategy"].tolist()
+    elif strategy_rows:
+        page_strategies = [row.get("strategy") for row in strategy_rows]
+    page_strategy = "Crypto" if strategies_are_crypto(page_strategies) else None
+    symbol_sector, symbol_subsector = classify_symbol(
+        symbol, symbol_sector, symbol_subsector, strategy=page_strategy,
+    )
     symbol_company = _first_nonempty(summary_df, "company_name") or _first_nonempty(current_df, "company_name")
+    if page_strategy:
+        symbol_company = display_company_name(symbol, symbol_company, strategy=page_strategy)
 
     # Next-earnings pill for the hero. dict form: {"date": "YYYY-MM-DD",
     # "display": "Tue Jun 15", "days_until": 28} or None if the symbol
@@ -4663,6 +4677,10 @@ def compose_position_peek(symbol, summary_df, current_df, label_map=None,
 
     closed = winners + losers
     win_rate = (winners / closed) if closed else None
+
+    from app.sector_labels import display_company_name, strategies_are_crypto
+    if strategies_are_crypto(strategies):
+        company_name = display_company_name(symbol, company_name, strategy="Crypto") or None
 
     holdings = []
     if current is not None and not current.empty:
