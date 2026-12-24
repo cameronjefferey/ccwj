@@ -79,9 +79,10 @@ def _stale_clock_statement():
     return captured["sql"], captured["params"]
 
 
-def test_models_and_snaptrade_have_no_bare_param_is_null():
-    for rel in ("app/models.py", "app/snaptrade.py"):
-        text = (_REPO / rel).read_text()
+def test_parameterized_sql_has_no_bare_param_is_null():
+    for path in (_REPO / "app").rglob("*.py"):
+        rel = path.relative_to(_REPO)
+        text = path.read_text()
         match = _BARE_PARAM_IS_NULL.search(text)
         assert match is None, f"{rel} has bare %s IS NULL: {match.group(0)!r}"
 
