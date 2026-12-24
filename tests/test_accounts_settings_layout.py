@@ -96,3 +96,9 @@ def test_account_picker_is_not_on_these_pages():
     for page in (ACCOUNTS, NAMES, SETTINGS):
         assert "_account_scope_filters.html" not in page
         assert "data-ht-persist-tenants" not in page
+
+
+def test_nickname_subtitle_is_the_broker_account_name():
+    """account_label(tenant_id) turns the broker name back into the nickname."""
+    assert "c.account_name | privacy_hide" in ACCOUNTS
+    assert "c.account_name | account_label(c.tenant_id)" not in ACCOUNTS

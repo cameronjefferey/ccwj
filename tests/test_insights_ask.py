@@ -373,3 +373,54 @@ def test_markdown_list_items_are_escaped():
     html = str(insights._md_to_html("- <script>alert(1)</script>"))
     assert "<script>" not in html
     assert "&lt;script&gt;" in html
+
+
+def test_filtered_insights_page_hides_the_whole_book_ask_thread(monkeypatch):
+    monkeypatch.setattr(
+        insights, "get_insight_messages",
+        lambda *_args, **_kwargs: [
+            {"role": "user", "content": "Whole book question"},
+            {"role": "assistant", "content": "Whole book answer"},
+        ],
+    )
+    assert insights._ask_thread_for_page(7, scope_narrowed=True) == []
+    shown = insights._ask_thread_for_page(7, scope_narrowed=False)
+    assert [row["content"] for row in shown] == [
+        "Whole book question", "Whole book answer",
+    ]
+
+
+def test_filtered_ask_does_not_append_to_the_whole_book_thread(monkeypatch):
+    saved = []
+
+    def fake_append(user_id, role, content, model_key):
+        saved.append((user_id, role, content, model_key))
+
+    monkeypatch.setattr(insights, "append_insight_message", fake_append)
+    insights._persist_ask_turn(
+        7, "Filtered question", "Filtered answer", "flash",
+        scope_narrowed=True,
+    )
+    assert saved == []
+    insights._persist_ask_turn(
+        7, "Whole book question", "Whole book answer", "flash",
+        scope_narrowed=False,
+    )
+    assert saved == [
+        (7, "user", "Whole book question", "flash"),
+        (7, "assistant", "Whole book answer", "flash"),
+    ]
+
+
+def test_insights_template_hides_saved_ask_thread_when_scope_is_narrowed():
+    from pathlib import Path
+    html = (
+        Path(__file__).resolve().parents[1]
+        / "app" / "templates" / "insights.html"
+    ).read_text()
+    assert "The saved conversation covers your whole book" in html
+    assert "{% if not scope_narrowed %}" in html
+    ask = html.split('id="ins-ask"', 1)[1]
+    assert "ask_thread" in ask
+    thread_gate = ask.split('id="coachThread"', 1)[1]
+    assert "{% if not scope_narrowed %}" in thread_gate.split("{% for msg in ask_thread", 1)[0]

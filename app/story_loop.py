@@ -20,6 +20,7 @@ from app.execution_quality import (
     _structure_kind,
     _structure_name,
 )
+from app.option_formatting import parse_occ
 from app.position_story import _money
 
 # Prior completed weeks needed before we call a week "like" / "unlike".
@@ -126,65 +127,160 @@ def _in_range(series, start, end):
     return (series >= start) & (series <= end)
 
 
-def _sizes(frame, actions):
-    """Absolute share counts on the named actions. Missing sizes are skipped."""
-    if frame is None or frame.empty or "quantity" not in frame.columns:
-        return []
-    qty = pd.to_numeric(frame["quantity"], errors="coerce")
-    out = []
-    for action, size in zip(frame["_action"], qty):
-        if action not in actions:
+_ROLL_CLOSE_TO_OPEN = {
+    "option_buy_to_close": "option_sell_to_open",
+    "option_sell_to_close": "option_buy_to_open",
+}
+
+
+def _occ_expiry_date(parsed):
+    if not parsed:
+        return None
+    try:
+        yy = int(parsed["yy"])
+        year = 2000 + yy if yy < 80 else 1900 + yy
+        return date(year, int(parsed["mm"]), int(parsed["dd"]))
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+def _contract_key(row) -> tuple:
+    getter = row.get if hasattr(row, "get") else lambda *_args, **_kwargs: None
+    return (
+        str(getter("tenant_id") or ""),
+        str(getter("trade_symbol") or ""),
+    )
+
+
+def _opening_events(trades):
+    """Open fills keyed by tenant + contract, oldest first."""
+    opens = {}
+    if trades is None or trades.empty:
+        return opens
+    for _, row in trades.iterrows():
+        action = str(row.get("_action") or "")
+        if action not in ("option_sell_to_open", "option_buy_to_open"):
             continue
-        try:
-            if size != size:
-                continue
-            mag = abs(float(size))
-        except (TypeError, ValueError):
-            continue
-        if mag > 1e-6:
-            out.append(mag)
-    return out
+        key = _contract_key(row)
+        opens.setdefault(key, []).append((row.get("_d"), action))
+    for key, events in opens.items():
+        events.sort(key=lambda item: (item[0] is None, item[0] or date.min))
+    return opens
 
 
-def _matched_roll_size(frame, closes, opens):
-    """True when some close and some open share the same contract size.
-
-    A 20-lot close and a 10-lot open are two trades. A missing quantity
-    is not treated as a match.
-    """
-    close_sizes = _sizes(frame, closes)
-    open_sizes = _sizes(frame, opens)
-    for close_size in close_sizes:
-        if any(abs(close_size - open_size) <= 1e-6 for open_size in open_sizes):
-            return True
-    return False
+def _open_on_or_before(opens, key, day):
+    chosen = None
+    for opened, action in opens.get(key) or []:
+        if day is not None and opened is not None and opened > day:
+            break
+        chosen = (opened, action)
+    return chosen
 
 
-def _count_rolls(week_df):
-    """Same-day close + open of the same size on one tenant+symbol.
+def _fill_qty(row) -> float:
+    try:
+        qty = abs(float(row.get("quantity") or 0))
+    except (TypeError, ValueError):
+        return 0.0
+    if qty != qty:
+        return 0.0
+    return qty
 
-    Matches the profile's last-week counter. Position Detail and Overview
-    pair rolls in their own detectors; this count only requires one close
-    and one open with the same absolute quantity and a different contract.
+
+def _opened_on_expiry(row, opens) -> bool:
+    parsed = parse_occ(row.get("trade_symbol"))
+    expiry = _occ_expiry_date(parsed)
+    opened = _open_on_or_before(opens, _contract_key(row), expiry)
+    return bool(expiry and opened and opened[0] == expiry)
+
+
+def _count_rolls(week_df, trades=None):
+    """Same-day roll: close one contract and open another of the same type.
+
+    Matches Position Detail and Overview: a short buy-to-close pairs
+    with a sell-to-open, a long sell-to-close pairs with a buy-to-open,
+    sizes must match, and a contract opened on its expiry day is a
+    scalp rather than a roll. A spread opened and closed the same day,
+    or a short buyback beside an unrelated long buy, is not a roll.
     """
     if week_df is None or week_df.empty:
         return 0
-    closes = {"option_buy_to_close", "option_sell_to_close"}
-    opens = {"option_sell_to_open", "option_buy_to_open"}
+    history = trades if trades is not None else week_df
+    opens = _opening_events(history)
     keys = ["_sym", "_d"]
     if "tenant_id" in week_df.columns:
         keys = ["tenant_id"] + keys
     rolls = 0
-    for _, g in week_df.groupby(keys, dropna=False):
-        acts = set(g["_action"])
-        if not (acts & closes and acts & opens):
-            continue
-        tsyms = g["trade_symbol"].astype(str).nunique()
-        if tsyms < 2:
-            continue
-        if _matched_roll_size(g, closes, opens):
+    for _, group in week_df.groupby(keys, dropna=False):
+        closes = []
+        replacements = []
+        for _, row in group.iterrows():
+            action = str(row.get("_action") or "")
+            parsed = parse_occ(row.get("trade_symbol"))
+            if not parsed:
+                continue
+            qty = _fill_qty(row)
+            if qty <= 1e-6:
+                continue
+            item = {
+                "action": action,
+                "parsed": parsed,
+                "qty": qty,
+                "row": row,
+            }
+            if action in _ROLL_CLOSE_TO_OPEN:
+                closes.append(item)
+            elif action in _ROLL_CLOSE_TO_OPEN.values():
+                replacements.append(item)
+        used = set()
+        paired = False
+        for close in closes:
+            want_open = _ROLL_CLOSE_TO_OPEN[close["action"]]
+            if _opened_on_expiry(close["row"], opens):
+                continue
+            for index, opened in enumerate(replacements):
+                if index in used:
+                    continue
+                if opened["action"] != want_open:
+                    continue
+                if opened["parsed"]["cp"] != close["parsed"]["cp"]:
+                    continue
+                if abs(opened["qty"] - close["qty"]) > 1e-6:
+                    continue
+                if (
+                    opened["parsed"]["strike"] == close["parsed"]["strike"]
+                    and opened["parsed"]["yy"] == close["parsed"]["yy"]
+                    and opened["parsed"]["mm"] == close["parsed"]["mm"]
+                    and opened["parsed"]["dd"] == close["parsed"]["dd"]
+                ):
+                    continue
+                if _opened_on_expiry(opened["row"], opens):
+                    continue
+                used.add(index)
+                paired = True
+                break
+        if paired:
             rolls += 1
     return rolls
+
+
+def _count_short_expiries(week_df, trades):
+    """Expired fills whose matching open was a short sale.
+
+    ``option_expired`` is posted for long and short contracts. Last
+    week's Expired fact is labeled as short contracts, so a long
+    expiration is left out of that count.
+    """
+    if week_df is None or week_df.empty:
+        return 0
+    opens = _opening_events(trades if trades is not None else week_df)
+    count = 0
+    expired = week_df[week_df["_action"] == "option_expired"]
+    for _, row in expired.iterrows():
+        opened = _open_on_or_before(opens, _contract_key(row), row.get("_d"))
+        if opened and opened[1] == "option_sell_to_open":
+            count += 1
+    return count
 
 
 def _week_activity(trades, start, end):
@@ -207,9 +303,9 @@ def _week_activity(trades, start, end):
         "premium": float(g.loc[
             (g["_action"] == "option_sell_to_open") & (g["_amt"] > 0), "_amt"
         ].sum()),
-        "rolls": _count_rolls(g),
+        "rolls": _count_rolls(g, trades),
         "new_symbols": new_syms,
-        "expired": int((g["_action"] == "option_expired").sum()),
+        "expired": _count_short_expiries(g, trades),
         "buybacks": int((g["_action"] == "option_buy_to_close").sum()),
     }
 
@@ -1232,7 +1328,7 @@ def build_last_week(trades_df, exec_df=None, today=None):
             "detail": detail,
         })
     if last["rolls"] or (can_compare and (med["rolls"] or 0) >= 1):
-        detail = "same-day close + open on one symbol"
+        detail = "same-day close and reopen of the same option type"
         if can_compare and med["rolls"] is not None:
             detail += f" · usual week is {med['rolls']:.0f}"
         facts.append({

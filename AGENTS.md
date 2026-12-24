@@ -960,7 +960,9 @@ reports fills/rolls/premium vs the median completed week and whether that
 looked like them. Last week's fill count uses the same placed-trade
 filter as the year rows and busiest day: dividend reinvestments,
 dividends, and cash transfers are not fills. A last-week roll is a same-day close and open of the
-same contract size; a 20-lot close beside a 10-lot open stays two trades.
+same option type and contract size; a 20-lot close beside a 10-lot open stays two trades.
+A spread opened and closed the same day is not a roll. Last week's Expired count is short
+contracts that went to expiry; a long expiration is not included.
 The week label includes the year when that week is not in the current
 year. Performance by style has a total row of the displayed whole-dollar
 P&L. Year-by-year premium and long-option cost use those same whole
@@ -1214,7 +1216,9 @@ Displayed strategy dollars add up to that headline. The recent-closes
 table lists every loaded gap over $10 (the query keeps the 20 largest)
 and totals those visible closes only. A close from another year shows
 the year. Ask AI's execution block includes the roll net, the same
-dollar the profile card adds into the headline.
+dollar the profile card adds into the headline. The saved Ask AI
+conversation is whole-book: a filtered page does not show it, and a
+filtered question is not appended to it.
 
 Users pick a model from the dropdown: **Included** (Flash, Haiku) vs
 **HappyTrader AI** (Gemini Pro, Sonnet, Opus — `tier="paid"` in

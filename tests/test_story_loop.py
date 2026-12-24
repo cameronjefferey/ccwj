@@ -572,6 +572,64 @@ def test_last_week_counts_a_same_day_roll():
     assert out["label"] == "Aug 17–23"
 
 
+def test_last_week_expired_long_is_not_called_a_short_contract():
+    day = _LAST_MON + timedelta(days=1)
+    expiry = _LAST_MON + timedelta(days=4)
+    rows = [
+        _trade(day, symbol="XYZ", action="option_buy_to_open", amount=-200.0,
+               tsym="XYZ   260821C00100000"),
+        _trade(expiry, symbol="XYZ", action="option_expired", amount=0.0,
+               tsym="XYZ   260821C00100000"),
+    ]
+    out = build_last_week(pd.DataFrame(rows), today=_TODAY)
+    assert out["activity"]["expired"] == 0
+    assert not any(f["label"] == "Expired" for f in out["facts"])
+
+
+def test_last_week_expired_short_still_counts():
+    day = _LAST_MON
+    expiry = _LAST_MON + timedelta(days=4)
+    rows = [
+        _trade(day, symbol="XYZ", action="option_sell_to_open", amount=200.0,
+               tsym="XYZ   260821C00100000"),
+        _trade(expiry, symbol="XYZ", action="option_expired", amount=0.0,
+               tsym="XYZ   260821C00100000"),
+    ]
+    out = build_last_week(pd.DataFrame(rows), today=_TODAY)
+    expired = next(f for f in out["facts"] if f["label"] == "Expired")
+    assert out["activity"]["expired"] == 1
+    assert expired["value"] == "1"
+    assert expired["detail"] == "short contracts that went to expiry last week"
+
+
+def test_same_day_spread_open_and_close_is_not_a_roll():
+    day = _LAST_MON + timedelta(days=1)
+    rows = [
+        _trade(day, symbol="JPM", action="option_sell_to_open", amount=120.0,
+               tsym="JPM   260828C00300000"),
+        _trade(day, symbol="JPM", action="option_buy_to_open", amount=-40.0,
+               tsym="JPM   260828C00305000"),
+        _trade(day, symbol="JPM", action="option_buy_to_close", amount=-50.0,
+               tsym="JPM   260828C00300000"),
+        _trade(day, symbol="JPM", action="option_sell_to_close", amount=10.0,
+               tsym="JPM   260828C00305000"),
+    ]
+    out = build_last_week(pd.DataFrame(rows), today=_TODAY)
+    assert out["activity"]["rolls"] == 0
+
+
+def test_short_buyback_plus_unrelated_long_buy_is_not_a_roll():
+    day = _LAST_MON + timedelta(days=1)
+    rows = [
+        _trade(day, symbol="JPM", action="option_buy_to_close", amount=-80.0,
+               tsym="JPM   260821C00300000"),
+        _trade(day, symbol="JPM", action="option_buy_to_open", amount=-90.0,
+               tsym="JPM   260828C00310000"),
+    ]
+    out = build_last_week(pd.DataFrame(rows), today=_TODAY)
+    assert out["activity"]["rolls"] == 0
+
+
 def test_mismatched_contract_size_is_not_a_roll():
     day = _LAST_MON + timedelta(days=1)
     rows = [
