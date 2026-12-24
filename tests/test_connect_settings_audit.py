@@ -5,7 +5,11 @@ a paper connect lost ``paper=1`` on the nickname step, a CSV-only
 Settings badge said Not connected, a same-day reconnect said
 "since today", and save failures told the person to check server logs.
 """
+import os
+import uuid
 from pathlib import Path
+
+import pytest
 
 from app import app
 from app.models import User
@@ -367,3 +371,53 @@ def test_auth_forms_do_not_disable_the_submit_button_before_the_request():
     assert signup_listener.index("data-turnstile-ok") < signup_listener.index(
         'btn.setAttribute("data-submitting"',
     )
+
+
+@pytest.mark.skipif(
+    not os.environ.get("TEST_DATABASE_URL"),
+    reason="TEST_DATABASE_URL not set; skipping DB-dependent tests",
+)
+def test_connected_account_subtitle_keeps_the_broker_name(app, client):
+    """A signed-in nickname must not replace the broker name under it.
+
+    ``account_label(tenant_id)`` maps the tenant back to the nickname, so
+    the Connected accounts row used to print "Roth IRA" twice and hide
+    "Schwab Account". The heading stays the nickname; the line under it
+    is the broker account name.
+    """
+    from app.models import (
+        get_or_create_broker_tenant,
+        update_snaptrade_account_nickname,
+        upsert_snaptrade_account,
+    )
+
+    suffix = uuid.uuid4().hex[:10]
+    username = f"nicksub_{suffix}"
+    password = "Testpass123"
+    User.create(username, password, email=f"{username}@example.com")
+    user = User.get_by_username(username)
+    account_id = f"acct-{suffix}"
+    tenant_id = get_or_create_broker_tenant(
+        user.id, "snaptrade", account_id, "Schwab Account", broker_label="Schwab",
+    )
+    upsert_snaptrade_account(
+        user.id,
+        account_id,
+        tenant_id=tenant_id,
+        broker_slug="Schwab",
+        account_number_masked="1111",
+        account_name="Schwab Account",
+    )
+    update_snaptrade_account_nickname(user.id, account_id, "Roth IRA")
+
+    login = client.post(
+        "/login",
+        data={"username": username, "password": password},
+        follow_redirects=False,
+    )
+    assert login.status_code in (302, 303)
+    html = client.get("/snaptrade/accounts").get_data(as_text=True)
+    row = html.split(f'id="acct-{account_id}"', 1)[1].split("</form>", 1)[0]
+    assert 'acct-name">Roth IRA' in row
+    assert 'acct-meta">Schwab Account' in row
+    assert 'acct-meta">Roth IRA' not in row
