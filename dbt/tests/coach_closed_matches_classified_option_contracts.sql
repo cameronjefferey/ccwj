@@ -14,6 +14,12 @@
     count still fails, and a coach-only key whose total_closed is 0
     does not. Open contracts can put a strategy on the coach grain
     with total_closed 0. That is not a CHECK 12 failure.
+
+    Settlement pending is Closed in classification but has a NULL
+    close_date, so exit analysis omits it. Leave it out of this count
+    too. It is not a finished close (realized stays $0 until the index
+    print exists). closed_option_contracts_have_close_date allows the
+    same close_type and nothing else.
 */
 
 with coach as (
@@ -33,6 +39,7 @@ classified as (
     from {{ ref('int_strategy_classification') }}
     where trade_group_type = 'option_contract'
       and status = 'Closed'
+      and coalesce(close_type, '') != 'Settlement pending'
     group by 1, 2
 )
 
