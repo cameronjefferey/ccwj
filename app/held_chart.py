@@ -853,9 +853,10 @@ def _build_points(*, open_d, close_d, exp_d, open_px, close_px,
             "kind": kind,
             "source": source,
         })
-    # A 0DTE round trip is one calendar date, so the loop above keeps
-    # only the fill. The settlement close is still the If-held comparison.
-    if same_day and expiry_intrinsic is not None and not any(
+    # A close on expiration day occupies the same calendar slot as the
+    # settlement. Keep both points: the close fill ends the solid path and
+    # the expiry intrinsic is the counterfactual the table compares against.
+    if close_d == exp_d and expiry_intrinsic is not None and not any(
         p["kind"] == "expiry" for p in points
     ):
         tick = (

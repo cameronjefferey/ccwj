@@ -498,15 +498,7 @@ def _make_vertical(short, long, short_meta, long_meta):
     # % kept is the result divided by the net credit, not the short
     # leg's gross premium. A spread that expires worthless kept 100%
     # of the credit that was actually at risk.
-    # A few dollars of net credit against a large gross premium is
-    # not the capital at risk. Below 10% of the gross, use the gross
-    # so the percent stays readable.
-    gross = collected if collected >= 0.01 else protection
-    net_is_dust = gross >= 0.01 and abs(net) < 0.10 * gross
-    if net_is_dust:
-        basis = gross
-        direction = "Bought" if net < 0 else "Sold"
-    elif net >= 0.01:
+    if net >= 0.01:
         basis = net
         direction = "Sold"
     elif net <= -0.01:
@@ -739,95 +731,6 @@ def _outcome_expiry(row) -> str:
     return str(row.get("option_expiry") or row.get("close_date") or "")[:10]
 
 
-def _estimated_same_day_round_trips(outcome, fills, open_actions, close_actions):
-    """Split one 0DTE contract that was opened and closed more than once.
-
-    The broker sends dates, not times, so which sell closed which buy is
-    unknown. Equal quantities pair in a fixed price order and the rows
-    are marked estimated. A multi-day contract keeps the overnight walk.
-    """
-    expiry = _outcome_expiry(outcome)[:10]
-    if len(expiry) != 10:
-        return None
-    parsed_days = []
-    for trade in fills:
-        day = _fill_date(trade)
-        if len(day) != 10:
-            return None
-        parsed_days.append(day)
-    if len(set(parsed_days)) != 1 or parsed_days[0] != expiry:
-        return None
-    opens = [t for t in fills if _fill_action(t) in open_actions]
-    closes = [
-        t for t in fills
-        if _fill_action(t) in close_actions or _fill_action(t) in _EXPIRE_ACTIONS
-    ]
-    if len(opens) < 2 or len(closes) < 2:
-        return None
-
-    def _key(trade):
-        return (
-            round(_fill_price(trade), 4),
-            round(_fill_amount(trade), 2),
-            round(_fill_qty(trade), 4),
-            str(trade.get("description") or ""),
-        )
-
-    opens = sorted(opens, key=_key)
-    closes = sorted(closes, key=_key)
-    unused = set(range(len(closes)))
-    pairs = []
-    for opened in opens:
-        qty = _fill_qty(opened)
-        same = [i for i in unused if abs(_fill_qty(closes[i]) - qty) < 1e-6]
-        if not same:
-            return None
-        match = min(
-            same,
-            key=lambda i: (
-                abs(round(_fill_price(closes[i]), 4) - round(_fill_price(opened), 4)),
-                _key(closes[i]),
-                i,
-            ),
-        )
-        unused.remove(match)
-        pairs.append((opened, closes[match]))
-    if unused or len(pairs) < 2:
-        return None
-
-    class _Est:
-        def __init__(self, opened):
-            self.price = round(_fill_price(opened), 4)
-            self.episode = None
-            self.open_date = _fill_date(opened)
-
-    slices = []
-    for opened, closed in pairs:
-        open_cash = _fill_amount(opened)
-        close_cash = _fill_amount(closed)
-        action = _fill_action(closed)
-        row = _lot_slice(
-            outcome,
-            _Est(opened),
-            qty=_fill_qty(opened),
-            open_cash=open_cash,
-            pnl=open_cash + close_cash,
-            close_type="Expired" if action in _EXPIRE_ACTIONS else "Closed",
-            close_date=_fill_date(closed),
-            raw=[opened, closed],
-            suffix="est",
-        )
-        row["pairing_estimated"] = True
-        slices.append(row)
-    try:
-        parent = round(float(outcome.get("pnl") or 0), 2)
-    except (TypeError, ValueError):
-        return None
-    if abs(round(sum(row["pnl"] for row in slices), 2) - parent) > 0.05:
-        return None
-    return slices
-
-
 def split_option_lots(outcome):
     """One display row per open lot when a contract was traded twice.
 
@@ -858,8 +761,8 @@ def split_option_lots(outcome):
         and fill_days == {expiry_day}
     )
     if same_day_expiry:
-        # Date-only tape. A stable order so two round trips don't depend
-        # on whichever row the warehouse returned first.
+        # Date-only tape. Normalize order before checking whether the
+        # contract has more than one ambiguous open or close row.
         fills = sorted(
             fills,
             key=lambda trade: (
@@ -870,6 +773,44 @@ def split_option_lots(outcome):
                 str(trade.get("description") or ""),
             ),
         )
+        open_rows = [
+            trade for trade in fills if _fill_action(trade) in open_actions
+        ]
+        close_rows = [
+            trade for trade in fills
+            if (
+                _fill_action(trade) in close_actions
+                or _fill_action(trade) in _EXPIRE_ACTIONS
+            )
+        ]
+        close_actions_seen = {_fill_action(trade) for trade in close_rows}
+        distinct_partial_close = False
+        if len(open_rows) > 1 and len(close_rows) == 1:
+            close_qty = _fill_qty(close_rows[0])
+            matching_opens = [
+                trade for trade in open_rows
+                if abs(_fill_qty(trade) - close_qty) < 1e-6
+            ]
+            open_prices = {
+                round(_fill_price(trade), 4) for trade in open_rows
+            }
+            distinct_partial_close = (
+                len(matching_opens) == 1
+                and len(open_prices) > 1
+                and close_qty + 1e-6 < sum(_fill_qty(trade) for trade in open_rows)
+            )
+        if (
+            (len(open_rows) > 1 or len(close_rows) > 1)
+            and len(close_actions_seen) <= 1
+            and not distinct_partial_close
+        ):
+            # Multiple date-only rows can be either separate round trips or
+            # partial executions of one order. Without a clock/order id, the
+            # contract-level result is the only proven outcome. Different
+            # terminal actions, or a uniquely sized close against distinct
+            # opening prices (for example 20 closed + 10 left to expire), are
+            # independently provable and continue through lot allocation.
+            return [outcome]
 
     class _Lot:
         def __init__(self, price, index, episode=None):
@@ -972,10 +913,11 @@ def split_option_lots(outcome):
     if len(lots) <= 1:
         covered = sum(_fill_qty(t) for t in closes if _fill_action(t) in close_actions or _fill_action(t) in _EXPIRE_ACTIONS)
         if open_qty <= 1e-9 or covered + 1e-6 >= open_qty:
-            estimated = _estimated_same_day_round_trips(
-                outcome, fills, open_actions, close_actions,
-            )
-            return estimated or [outcome]
+            # Date-only fills cannot prove whether several rows are distinct
+            # round trips or partial executions of one order. Keep the
+            # reconciled contract outcome instead of inventing per-trade wins
+            # and losses by pairing fills on price.
+            return [outcome]
 
     for trade in closes:
         action = _fill_action(trade)
@@ -1058,9 +1000,6 @@ def split_option_lots(outcome):
             ))
     if len(slices) <= 1:
         return [outcome]
-    if same_day_expiry:
-        for row in slices:
-            row["pairing_estimated"] = True
     return slices
 
 

@@ -535,6 +535,74 @@ def test_graded_spread_is_one_verdict_with_net_cash():
     assert total["short"] == "Saved $1,200"
 
 
+def test_graded_iron_condor_is_one_net_verdict():
+    expiry = _TODAY
+    df = pd.DataFrame([
+        _row(
+            symbol="SPX", strategy="Iron Condor",
+            trade_symbol="SPXW 260809C05000000", option_type="C",
+            option_strike=5000.0, direction="Sold", option_expiry=expiry,
+            early_close_vs_expiry_delta=-100.0,
+        ),
+        _row(
+            symbol="SPX", strategy="Iron Condor",
+            trade_symbol="SPXW 260809C05010000", option_type="C",
+            option_strike=5010.0, direction="Bought", option_expiry=expiry,
+            early_close_vs_expiry_delta=40.0,
+        ),
+        _row(
+            symbol="SPX", strategy="Iron Condor",
+            trade_symbol="SPXW 260809P04800000", option_type="P",
+            option_strike=4800.0, direction="Sold", option_expiry=expiry,
+            early_close_vs_expiry_delta=-80.0,
+        ),
+        _row(
+            symbol="SPX", strategy="Iron Condor",
+            trade_symbol="SPXW 260809P04790000", option_type="P",
+            option_strike=4790.0, direction="Bought", option_expiry=expiry,
+            early_close_vs_expiry_delta=20.0,
+        ),
+    ])
+
+    landed = verdicts_landed(df, _TODAY - timedelta(days=6), _TODAY)
+
+    assert len(landed) == 1
+    assert landed[0]["structure"] == "Iron Condor"
+    assert landed[0]["delta"] == -120.0
+    assert "iron condor" in landed[0]["action"].lower()
+
+
+def test_unequal_condor_sides_stay_two_verdicts():
+    expiry = _TODAY
+    df = pd.DataFrame([
+        _row(
+            symbol="SPX", strategy="Iron Condor", contracts=1,
+            trade_symbol="SPXW 260809C05000000", option_type="C",
+            option_strike=5000.0, direction="Sold", option_expiry=expiry,
+        ),
+        _row(
+            symbol="SPX", strategy="Iron Condor", contracts=1,
+            trade_symbol="SPXW 260809C05010000", option_type="C",
+            option_strike=5010.0, direction="Bought", option_expiry=expiry,
+        ),
+        _row(
+            symbol="SPX", strategy="Iron Condor", contracts=2,
+            trade_symbol="SPXW 260809P04800000", option_type="P",
+            option_strike=4800.0, direction="Sold", option_expiry=expiry,
+        ),
+        _row(
+            symbol="SPX", strategy="Iron Condor", contracts=2,
+            trade_symbol="SPXW 260809P04790000", option_type="P",
+            option_strike=4790.0, direction="Bought", option_expiry=expiry,
+        ),
+    ])
+
+    landed = verdicts_landed(df, _TODAY - timedelta(days=6), _TODAY)
+
+    assert len(landed) == 2
+    assert sorted(row["delta"] for row in landed) == [-90.0, -90.0]
+
+
 def test_pending_list_names_each_contract_and_a_future_year():
     df = pd.DataFrame([
         _row(symbol="VICR", trade_symbol="VICR  270115P00210000",

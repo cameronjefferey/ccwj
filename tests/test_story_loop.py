@@ -124,6 +124,100 @@ def test_this_week_groups_put_spread_and_asks_roll_question():
     assert item["pnl_text"] == "+$520"
 
 
+def test_this_week_groups_equal_sized_verticals_as_one_iron_condor():
+    expiry = _TODAY + timedelta(days=5)
+    open_df = pd.DataFrame([
+        _open(
+            symbol="SPX", trade_symbol="SPXW 260830C05000000",
+            option_type="C", option_strike=5000.0, direction="Sold",
+            option_expiry=expiry, current_unrealized_pnl=120.0,
+        ),
+        _open(
+            symbol="SPX", trade_symbol="SPXW 260830C05010000",
+            option_type="C", option_strike=5010.0, direction="Bought",
+            option_expiry=expiry, current_unrealized_pnl=-30.0,
+        ),
+        _open(
+            symbol="SPX", trade_symbol="SPXW 260830P04800000",
+            option_type="P", option_strike=4800.0, direction="Sold",
+            option_expiry=expiry, current_unrealized_pnl=100.0,
+        ),
+        _open(
+            symbol="SPX", trade_symbol="SPXW 260830P04790000",
+            option_type="P", option_strike=4790.0, direction="Bought",
+            option_expiry=expiry, current_unrealized_pnl=-20.0,
+        ),
+    ])
+
+    out = build_this_week(open_df, None, today=_TODAY)
+
+    assert len(out["watches"]) == 1
+    assert out["watches"][0]["structure"] == "Iron Condor"
+    assert out["watches"][0]["pnl"] == 170.0
+
+
+def test_this_week_keeps_unequal_condor_sides_as_two_watches():
+    expiry = _TODAY + timedelta(days=5)
+    open_df = pd.DataFrame([
+        _open(
+            symbol="SPX", trade_symbol="SPXW 260830C05000000",
+            option_type="C", option_strike=5000.0, direction="Sold",
+            option_expiry=expiry, contracts_sold_to_open=1,
+        ),
+        _open(
+            symbol="SPX", trade_symbol="SPXW 260830C05010000",
+            option_type="C", option_strike=5010.0, direction="Bought",
+            option_expiry=expiry, contracts_bought_to_open=1,
+        ),
+        _open(
+            symbol="SPX", trade_symbol="SPXW 260830P04800000",
+            option_type="P", option_strike=4800.0, direction="Sold",
+            option_expiry=expiry, contracts_sold_to_open=2,
+        ),
+        _open(
+            symbol="SPX", trade_symbol="SPXW 260830P04790000",
+            option_type="P", option_strike=4790.0, direction="Bought",
+            option_expiry=expiry, contracts_bought_to_open=2,
+        ),
+    ])
+
+    out = build_this_week(open_df, None, today=_TODAY)
+
+    assert len(out["watches"]) == 2
+
+
+def test_this_week_does_not_fuse_verticals_opened_on_different_days():
+    expiry = _TODAY + timedelta(days=5)
+    monday = _TODAY - timedelta(days=8)
+    thursday = _TODAY - timedelta(days=5)
+    open_df = pd.DataFrame([
+        _open(
+            symbol="SPX", trade_symbol="SPXW 260830C05000000",
+            option_type="C", option_strike=5000.0, direction="Sold",
+            option_expiry=expiry, open_date=monday,
+        ),
+        _open(
+            symbol="SPX", trade_symbol="SPXW 260830C05010000",
+            option_type="C", option_strike=5010.0, direction="Bought",
+            option_expiry=expiry, open_date=monday,
+        ),
+        _open(
+            symbol="SPX", trade_symbol="SPXW 260830P04800000",
+            option_type="P", option_strike=4800.0, direction="Sold",
+            option_expiry=expiry, open_date=thursday,
+        ),
+        _open(
+            symbol="SPX", trade_symbol="SPXW 260830P04790000",
+            option_type="P", option_strike=4790.0, direction="Bought",
+            option_expiry=expiry, open_date=thursday,
+        ),
+    ])
+
+    out = build_this_week(open_df, None, today=_TODAY)
+
+    assert len(out["watches"]) == 2
+
+
 def test_this_week_standalone_stays_one_row():
     open_df = pd.DataFrame([
         _open(symbol="FN", trade_symbol="FN    260828C00600000",

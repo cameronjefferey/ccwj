@@ -457,6 +457,10 @@ def test_expiry_day_close_matches_the_story_card():
         (expiry, 48.0),
     ]))
     assert len(charts) == 1
+    assert [point["kind"] for point in charts[0]["points"][-2:]] == [
+        "close", "expiry",
+    ]
+    assert charts[0]["points"][-1]["price"] == pytest.approx(1.0)
     summary = held_page_summary(charts)
     callout = symbol_execution_callout(pd.DataFrame([row]), min_graded=1)
     assert callout["amount_label"] == "$500"
