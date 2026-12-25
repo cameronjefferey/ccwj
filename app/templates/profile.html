@@ -237,7 +237,12 @@
                 <span class="badge">History upload</span>
             </div>
             {% endfor %}
-            {% if _snaptrade_accounts %}
+            {% if _snaptrade_accounts and is_demo_user %}
+            <p class="settings-lead mt-3 mb-0">This demo is a read-only mirror. Syncing and connecting stay off.</p>
+            <div class="settings-actions mt-3">
+                <a href="{{ url_for('snaptrade_accounts_page') }}" class="btn btn-outline-primary">View the demo account</a>
+            </div>
+            {% elif _snaptrade_accounts %}
             <form method="POST" action="{{ url_for('snaptrade_sync') }}" class="snaptrade-sync-form mt-3">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="sync_all" value="1">
@@ -301,8 +306,8 @@
         </summary>
         <div class="disclosure-body">
             <div class="settings-actions">
-                {% if snaptrade_enabled %}<a href="{{ url_for('snaptrade_connect') }}" class="btn btn-outline-primary">Add a broker or another account</a>{% endif %}
-                <a href="{{ url_for('upload') }}" class="btn btn-outline-secondary">Upload CSV</a>
+                {% if snaptrade_enabled and not is_demo_user %}<a href="{{ url_for('snaptrade_connect') }}" class="btn btn-outline-primary">Add a broker or another account</a>{% endif %}
+                {% if not is_demo_user %}<a href="{{ url_for('upload') }}" class="btn btn-outline-secondary">Upload CSV</a>{% endif %}
                 <a href="{{ url_for('profile', tab='preferences') }}" class="btn btn-outline-secondary">Edit profile</a>
                 <a href="{{ url_for('profile', tab='security') }}" class="btn btn-outline-secondary">Change password</a>
             </div>
@@ -540,9 +545,13 @@
         <div class="settings-pad">
             <h2 class="section-header">Connected accounts</h2>
             <p class="settings-lead">
+                {% if is_demo_user %}
+                This demo is a read-only mirror of one paper account. Syncing, renaming, and connecting stay off.
+                {% else %}
                 Schwab, Fidelity, Vanguard, Robinhood, IBKR, Alpaca, Wealthsimple, and others
                 through the SnapTrade Connection Portal. Connect once per broker; we refresh
                 from then on.
+                {% endif %}
             </p>
             {% if _snaptrade_accounts %}
             {% set _ns = namespace(any_first_pending=false, any_broken=false) %}
@@ -558,12 +567,17 @@
             </div>
             {% endif %}
             <p class="settings-lead">
+                {% if is_demo_user %}
+                Demo Account is the shared read-only mirror.
+                {% else %}
                 You have <strong>{{ _snaptrade_accounts|length }}</strong>
                 brokerage account{{ '' if _snaptrade_accounts|length == 1 else 's' }}
                 connected via SnapTrade{% if _manual_rows %},
                 plus <strong>{{ _manual_rows|length }}</strong>
                 uploaded CSV account{{ '' if _manual_rows|length == 1 else 's' }}{% endif %}.
+                {% endif %}
             </p>
+            {% if not is_demo_user %}
             <form method="POST" action="{{ url_for('snaptrade_sync') }}" class="snaptrade-sync-form mb-3">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="sync_all" value="1">
@@ -584,7 +598,9 @@
                     Pulling from each account. This can take a minute or two — keep this tab open.
                 </p>
             </form>
+            {% if not is_demo_user %}
             <p class="settings-lead mb-2">Or sync just one account:</p>
+            {% endif %}
             {% for a in _snaptrade_accounts %}
             <div class="acct-line">
                 <span class="badge">{{ (a.display_nickname or a.account_name or a.snaptrade_account_id) | account_label(a.tenant_id) }}</span>
@@ -597,6 +613,7 @@
                 {% elif a.last_sync_at %}
                 <span class="small text-body-secondary">Last refresh {{ a.last_sync_at | friendly_time }}</span>
                 {% endif %}
+                {% if not is_demo_user %}
                 <form method="POST" action="{{ url_for('snaptrade_sync') }}" class="snaptrade-sync-form m-0">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="snaptrade_account_id" value="{{ a.snaptrade_account_id }}">
@@ -608,8 +625,10 @@
                         Pulling this account from your broker. This can take a minute — keep this tab open.
                     </p>
                 </form>
+                {% endif %}
             </div>
             {% endfor %}
+            {% endif %}
             {% for row in _manual_rows %}
             <div class="acct-line">
                 <span class="badge">{{ row.label | account_label(row.tenant_id) }}</span>
@@ -618,8 +637,12 @@
             </div>
             {% endfor %}
             <div class="settings-actions">
+                {% if not is_demo_user %}
                 <a href="{{ url_for('snaptrade_connect') }}" class="btn btn-primary btn-lg">Connect an account</a>
                 <a href="{{ url_for('snaptrade_accounts_page') }}" class="btn btn-outline-primary">Manage &amp; nickname accounts</a>
+                {% else %}
+                <a href="{{ url_for('snaptrade_accounts_page') }}" class="btn btn-outline-primary">View the demo account</a>
+                {% endif %}
             </div>
             {% else %}
             {% for row in _manual_rows %}

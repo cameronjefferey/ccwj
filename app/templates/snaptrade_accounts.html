@@ -86,16 +86,18 @@
     <div class="review-hero" id="acct-hero">
         <p class="ov-date">Accounts</p>
         <h1>{% if accounts %}{{ accounts|length }} connected{% else %}Connect a brokerage{% endif %}</h1>
-        {% if accounts %}
+        {% if is_demo_user %}
+        <p class="ov-line">This demo is a read-only mirror. Connecting, syncing, and renaming stay off so every visitor sees the same account.</p>
+        {% elif accounts %}
         <p class="ov-line">Add a broker or another account. Read-only — HappyTrader never stores your broker password.</p>
         {% else %}
         <p class="ov-line">Connect a brokerage, then sync the accounts you want to mirror. Read-only — HappyTrader never stores your broker password.</p>
         {% endif %}
-        {% if snaptrade_enabled %}
+        {% if snaptrade_enabled and not is_demo_user %}
         <div class="acct-cta">
             <a class="btn btn-primary btn-lg" href="{{ url_for('snaptrade_connect', return_to=url_for('snaptrade_accounts_page')) }}">Connect an account</a>
         </div>
-        {% else %}
+        {% elif not snaptrade_enabled and not is_demo_user %}
         <p class="ov-line">Multi-broker connect is not configured in this environment. Contact the administrator to enable SnapTrade.</p>
         {% endif %}
     </div>
@@ -106,7 +108,11 @@
     <div class="card" id="acct-list">
         <div class="acct-pad">
             <h2 class="section-header">Connected accounts</h2>
+            {% if is_demo_user %}
+            <p class="acct-lead">Demo Account is the shared read-only mirror.</p>
+            {% else %}
             <p class="acct-lead">Nicknames are only for the UI, so you can tell accounts apart.</p>
+            {% endif %}
 
             {% if any_reconnect_needed %}
             <div class="reconnect-banner" role="alert">
@@ -188,6 +194,7 @@
                         <div class="acct-meta">{{ mask }}</div>
                         {% endif %}
                     </div>
+                    {% if not is_demo_user %}
                     <form method="POST" action="{{ url_for('snaptrade_account_nickname') }}" class="nick">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <input type="hidden" name="snaptrade_account_id" value="{{ c.snaptrade_account_id }}">
@@ -200,6 +207,7 @@
                                aria-label="Nickname for {{ (c.account_name or '') | account_label(c.tenant_id) }}">
                         <button type="submit" class="btn btn-sm btn-outline-secondary nick-save" disabled>Save</button>
                     </form>
+                    {% endif %}
                     <div class="acct-meta">
                         {% if c.holdings_cache_false_reconnect %}
                         <span class="needs-reconnect-note">Holdings cache is older than this connection. Sync retries on its own — reconnect is not required.</span>
@@ -219,6 +227,7 @@
                         <div class="acct-meta">{{ c | sync_status_label }}</div>
                         {% endif %}
                     </div>
+                    {% if not is_demo_user %}
                     <form method="POST" action="{{ url_for('snaptrade_sync') }}" class="snaptrade-sync-form">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <input type="hidden" name="snaptrade_account_id" value="{{ c.snaptrade_account_id }}">
@@ -234,8 +243,10 @@
                         <input type="hidden" name="snaptrade_account_id" value="{{ c.snaptrade_account_id }}">
                         <button type="submit" class="btn btn-sm btn-outline-danger">{% if g.accounts|length > 1 %}Disconnect connection{% else %}Disconnect{% endif %}</button>
                     </form>
+                    {% endif %}
                     {% set _is_schwab = c.broker_slug and 'schwab' in c.broker_slug|lower %}
                     {% set _tenant_id = c.tenant_id or ('snaptrade:' ~ c.snaptrade_account_id) %}
+                    {% if not is_demo_user %}
                     <details class="disclosure complete-account">
                         <summary><span class="section-header">Complete this account</span></summary>
                         <div class="disclosure-body">
@@ -264,6 +275,7 @@
                             </p>
                         </div>
                     </details>
+                    {% endif %}
                 </div>
                 {% endfor %}
             </div>
