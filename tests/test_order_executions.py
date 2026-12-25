@@ -6,6 +6,7 @@ or call SnapTrade.
 from __future__ import annotations
 
 import importlib.util
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -25,10 +26,12 @@ from app.order_executions import (
     merge_sql,
     order_executions_table_id,
     parse_utc_timestamp,
+    purge_order_executions,
     record_order_executions_safe,
     resolve_dataset,
     run_backfill,
     upsert_order_executions,
+    upsert_order_executions_for_account,
 )
 from app.upload import HISTORY_SEED_COLUMNS
 
@@ -124,6 +127,19 @@ def _no_live_bigquery(monkeypatch):
         raise AssertionError("test tried to open a live BigQuery client")
 
     monkeypatch.setattr("app.bigquery_client.get_bigquery_client", _boom)
+
+
+@pytest.fixture(autouse=True)
+def _live_account_write_target(monkeypatch):
+    @contextmanager
+    def _lock():
+        yield
+
+    monkeypatch.setattr("app.upload.seed_write_lock", _lock)
+    monkeypatch.setattr(
+        "app.upload._snaptrade_write_target_exists",
+        lambda *_args, **_kwargs: True,
+    )
 
 
 def test_history_columns_do_not_carry_the_execution_clock():
@@ -247,10 +263,47 @@ def test_missing_time_executed_is_skipped_and_time_updated_is_not_a_fill():
         time_updated="2026-05-14T18:03:57.838061Z",
     )
     dated = dict(_NVDA, brokerage_order_id="date-only", time_executed="2026-05-14")
-    pending = dict(_NVDA, brokerage_order_id="pending", status="PENDING")
+    pending = dict(
+        _NVDA,
+        brokerage_order_id="pending",
+        status="PENDING",
+        filled_quantity="0",
+    )
     built = _build([_NVDA, missing, updated_only, dated, pending])
     assert [row["brokerage_order_id"] for row in built.rows] == ["order-nvda-buy"]
     assert built.skipped_missing_time == 3
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["PARTIAL", "PARTIALLY_EXECUTED", "PARTIAL_CANCELED"],
+)
+def test_partial_status_with_explicit_filled_quantity_keeps_execution(status):
+    order = dict(
+        _NVDA,
+        brokerage_order_id=f"partial-{status.lower()}",
+        status=status,
+        total_quantity="100",
+        filled_quantity="60",
+    )
+    row = _build([order]).rows[0]
+    assert row["status"] == status
+    assert row["quantity"] == pytest.approx(60)
+    assert row["time_executed"] == datetime(
+        2026, 5, 14, 18, 3, 57, 838061, tzinfo=UTC,
+    )
+
+
+@pytest.mark.parametrize("filled_quantity", [None, "", "0"])
+def test_nonexecuted_status_needs_explicit_positive_filled_quantity(filled_quantity):
+    order = dict(
+        _NVDA,
+        brokerage_order_id="unfilled-cancel",
+        status="CANCELED",
+        total_quantity="100",
+        filled_quantity=filled_quantity,
+    )
+    assert _build([order]).rows == []
 
 
 def test_missing_time_placed_stays_null():
@@ -414,6 +467,68 @@ def test_empty_upsert_does_not_touch_the_client():
     assert upsert_order_executions([], dataset=DEV_RAW_DATASET, client=client) == 0
 
 
+def test_removed_account_cannot_write_execution_rows(monkeypatch):
+    client = _Client(fail=True)
+    events = []
+
+    @contextmanager
+    def _lock():
+        events.append("lock_enter")
+        try:
+            yield
+        finally:
+            events.append("lock_exit")
+
+    def _missing_target(*_args, **_kwargs):
+        events.append("ownership_check")
+        assert events == ["lock_enter", "ownership_check"]
+        return False
+
+    monkeypatch.setattr("app.upload.seed_write_lock", _lock)
+    monkeypatch.setattr(
+        "app.upload._snaptrade_write_target_exists",
+        _missing_target,
+    )
+    written = upsert_order_executions_for_account(
+        _build([_NVDA]).rows,
+        user_id=9,
+        snaptrade_account_id="removed-account",
+        dataset=DEV_RAW_DATASET,
+        client=client,
+    )
+    assert written == 0
+    assert client.datasets == []
+    assert client.tables == []
+    assert client.queries == []
+    assert events == ["lock_enter", "ownership_check", "lock_exit"]
+
+
+def test_purge_order_executions_deletes_only_named_tenants():
+    class _DeleteJob(_Job):
+        num_dml_affected_rows = 3
+
+    class _DeleteClient(_Client):
+        def query(self, sql, job_config=None):
+            self.queries.append((sql, job_config))
+            return _DeleteJob()
+
+    client = _DeleteClient()
+    removed = purge_order_executions(
+        [TENANT, OTHER_TENANT, TENANT, ""],
+        dataset=DEV_RAW_DATASET,
+        client=client,
+    )
+    assert removed == 3
+    sql, job_config = client.queries[0]
+    assert sql == (
+        "DELETE FROM `ccwj-dbt.analytics_raw_dev.order_executions` "
+        "WHERE tenant_id IN UNNEST(@tenant_ids)"
+    )
+    param = job_config.query_parameters[0]
+    assert param.name == "tenant_ids"
+    assert param.values == sorted([TENANT, OTHER_TENANT])
+
+
 def test_safe_recorder_logs_a_scrubbed_failure_and_returns_zero(caplog):
     client = _Client(fail=True)
     with caplog.at_level("ERROR"):
@@ -422,6 +537,7 @@ def test_safe_recorder_logs_a_scrubbed_failure_and_returns_zero(caplog):
             account_name="Paper Book",
             user_id=9,
             tenant_id=TENANT,
+            snaptrade_account_id="account-1",
             dataset=DEV_RAW_DATASET,
             client=client,
         )
@@ -443,6 +559,7 @@ def test_safe_recorder_skips_a_missing_clock_without_writing(caplog):
             account_name="Paper Book",
             user_id=9,
             tenant_id=TENANT,
+            snaptrade_account_id="account-1",
             client=client,
         )
     assert written == 0
@@ -492,7 +609,8 @@ def test_resolve_dataset_dev_prod_and_dry_run(monkeypatch):
 def test_load_order_history_uses_the_api_max_lookback(monkeypatch):
     seen = {}
 
-    def recent(*_args, **_kwargs):
+    def recent(*_args, **kwargs):
+        seen["only_executed"] = kwargs.get("only_executed")
         return [{"brokerage_order_id": "recent", "status": "EXECUTED"}]
 
     def older(*_args, **kwargs):
@@ -507,7 +625,7 @@ def test_load_order_history_uses_the_api_max_lookback(monkeypatch):
     monkeypatch.setattr("app.snaptrade._fetch_account_orders", older)
     rows = load_order_history(object(), "snap-user", "snap-secret", "account-1")
     assert ORDER_HISTORY_MAX_DAYS == 90
-    assert seen == {"state": "executed", "days": 90}
+    assert seen == {"only_executed": False, "state": "all", "days": 90}
     assert [row["brokerage_order_id"] for row in rows] == ["recent", "older"]
 
 
@@ -529,7 +647,7 @@ def test_backfill_dry_run_counts_rows_and_does_not_write():
             return [_NVDA, dict(_NVDA, time_executed=None, brokerage_order_id="no-clock")]
         raise RuntimeError("fetch failed")
 
-    def upsert(_rows):
+    def upsert(_rows, _row):
         raise AssertionError("dry run must not write")
 
     summary = run_backfill(
@@ -567,7 +685,7 @@ def test_backfill_writes_each_account_and_keeps_going_after_a_write_error():
         order = dict(_NVDA, brokerage_order_id=f"order-{row['user_id']}")
         return [order]
 
-    def upsert(rows):
+    def upsert(rows, _row):
         if rows[0]["tenant_id"] == TENANT:
             raise RuntimeError("write failed")
         written.append(rows)
@@ -655,6 +773,7 @@ def test_run_sync_records_both_paths_and_keeps_history_dates(monkeypatch):
         assert seen[0][0][0]["time_executed"].endswith("Z")
         assert seen[0][1]["tenant_id"] == TENANT
         assert seen[0][1]["account_name"] == "Paper Book"
+        assert seen[0][1]["snaptrade_account_id"] == "acct-1"
         history = result["history_df"]
         assert list(history.columns) == HISTORY_SEED_COLUMNS
         assert history.iloc[0]["Date"] == "05/14/2026"
