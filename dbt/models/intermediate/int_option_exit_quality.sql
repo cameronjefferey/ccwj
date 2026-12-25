@@ -118,10 +118,12 @@ with closed_contracts as (
 -- Universal market data: one close per (symbol, expiry date). Same dedup
 -- rationale as expiry_close_lookup in int_option_contracts — joining
 -- stg_daily_prices on its stamped (account, user_id) grain fans out
--- across tenants sharing a display label.
+-- across tenants sharing a display label. Weekly index roots use the same
+-- parent fallback as contract settlement: a partial Yahoo run can retain
+-- SPX while omitting SPXW even though both resolve to the same official close.
 expiry_close_lookup as (
     select
-        symbol,
+        upper(trim(symbol)) as symbol,
         date as expiry_date,
         any_value(close_price) as close_price,
         -- NULL when the loader has not stamped the column yet.
@@ -172,23 +174,42 @@ exit_analysis as (
 graded as (
     select
         c.*,
-        e.close_price as underlying_close_at_expiry,
-        e.close_is_final,
+        coalesce(exact.close_price, parent.close_price)
+            as underlying_close_at_expiry,
+        coalesce(exact.close_is_final, parent.close_is_final)
+            as close_is_final,
 
         -- Per-share intrinsic value at expiry. option_type is 'C'/'P'
         -- in this layer (see otm_at_expiry in int_option_contracts);
         -- upper(left(...)) tolerates 'Call'/'Put' defensively.
         case
-            when e.close_price is null or c.option_strike is null then null
+            when coalesce(exact.close_price, parent.close_price) is null
+              or c.option_strike is null then null
             when upper(left(c.option_type, 1)) = 'C'
-                then greatest(e.close_price - c.option_strike, 0)
+                then greatest(
+                    coalesce(exact.close_price, parent.close_price)
+                    - c.option_strike,
+                    0
+                )
             when upper(left(c.option_type, 1)) = 'P'
-                then greatest(c.option_strike - e.close_price, 0)
+                then greatest(
+                    c.option_strike
+                    - coalesce(exact.close_price, parent.close_price),
+                    0
+                )
         end as intrinsic_at_expiry
     from closed_contracts c
-    left join expiry_close_lookup e
-        on c.symbol = e.symbol
-        and c.option_expiry = e.expiry_date
+    left join expiry_close_lookup exact
+        on upper(trim(c.symbol)) = upper(trim(exact.symbol))
+        and c.option_expiry = exact.expiry_date
+    left join expiry_close_lookup parent
+        on exact.close_price is null
+        and c.option_expiry = parent.expiry_date
+        and upper(trim(parent.symbol)) = case upper(trim(c.symbol))
+            when 'SPXW' then 'SPX'
+            when 'NDXP' then 'NDX'
+            when 'RUTW' then 'RUT'
+        end
 )
 
 select
