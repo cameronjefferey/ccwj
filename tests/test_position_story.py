@@ -98,6 +98,51 @@ def test_spread_wing_close_is_not_a_directional_result():
     assert stats["long_loss_total"] == 0
 
 
+def test_long_strangle_stays_directional_in_the_profile_stats():
+    """Two bought legs are directional risk, not protective spread wings."""
+    df = _trades([
+        (date(2025, 1, 2), "option_buy_to_open", "Call",
+         "RKLB 250117C00040000", 1, 2.0, -200.0),
+        (date(2025, 1, 2), "option_buy_to_open", "Put",
+         "RKLB 250117P00035000", 1, 3.0, -300.0),
+        (date(2025, 1, 10), "option_sell_to_close", "Call",
+         "RKLB 250117C00040000", 1, 4.0, 400.0),
+        (date(2025, 1, 10), "option_sell_to_close", "Put",
+         "RKLB 250117P00035000", 1, 1.0, 100.0),
+    ])
+    _, _, stats = build_position_story(df, None)
+
+    assert stats["long_opens"] == 2
+    assert stats["long_risk"] == 500
+    assert stats["long_wins"] == 1
+    assert stats["long_losses"] == 1
+    assert stats["long_win_total"] == 200
+    assert stats["long_loss_total"] == 200
+
+    from app.trader_story import classify_style
+    assert classify_style(stats) == "directional"
+
+
+def test_income_net_includes_a_defined_risk_wing():
+    """The net tile must not report only the profitable short leg."""
+    df = _trades([
+        (date(2025, 1, 2), "option_sell_to_open", "Call",
+         "RKLB 250117C00037000", 1, 5.0, 500.0),
+        (date(2025, 1, 2), "option_buy_to_open", "Call",
+         "RKLB 250117C00040000", 1, 4.5, -450.0),
+        (date(2025, 1, 10), "option_buy_to_close", "Call",
+         "RKLB 250117C00037000", 1, 4.0, -400.0),
+        (date(2025, 1, 17), "option_expired", "Call",
+         "RKLB 250117C00040000", 1, None, 0.0),
+    ])
+    _, _, stats = build_position_story(df, None)
+
+    assert stats["premium_collected"] == 500
+    assert stats["income_net"] == -350
+    assert stats["closed_shorts"] == 1
+    assert stats["income_short_contracts"] == 1
+
+
 def test_income_net_tile_keeps_its_place_when_the_net_is_small():
     from app.position_story import _new_stats, _story_tiles
 
@@ -105,6 +150,7 @@ def test_income_net_tile_keeps_its_place_when_the_net_is_small():
     stats["premium_collected"] = 5000
     stats["income_net"] = 40
     stats["closed_shorts"] = 2
+    stats["income_short_contracts"] = 2
     stats["covered_calls"] = 2
     stats["dividend_total"] = 3000
     stats["long_opens"] = 1

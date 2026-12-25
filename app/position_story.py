@@ -379,13 +379,15 @@ _CLOSE_ACTIONS = frozenset({
 })
 
 
-def _apply_closed_contract_tiles(stats, fills):
-    """Income net from closed short contracts.
+def _apply_closed_contract_tiles(stats, fills, structure_plan=None):
+    """Income net from fully closed short-option structures.
 
     Premium collected stays the gross credit. When the closed result
     is a different dollar, the tile shows that net and still names
-    what was collected. A short that expired worthless matches the
-    credit, so the existing income tile is unchanged.
+    what was collected. Defined-risk structures include their bought
+    wings: reporting only the short leg can reverse the sign of the
+    strategy's result. An incomplete structure leaves the tile on gross
+    premium because the fill tape cannot yet state its net outcome.
     """
     books = {}
     for fill in fills or []:
@@ -393,9 +395,62 @@ def _apply_closed_contract_tiles(stats, fills):
             continue
         key = (fill.get("state_key"), fill.get("trade_symbol"))
         books.setdefault(key, []).append(fill)
+
+    uid_rows = {
+        fill.get("uid"): fill for fill in (fills or [])
+        if fill.get("uid") is not None
+    }
+    structure_groups = []
+    structured_short_keys = set()
+    for hits in (structure_plan or {}).values():
+        for _sentence, uids, _kind, _tip, long_only in hits:
+            if long_only:
+                continue
+            opens = [uid_rows.get(uid) for uid in uids]
+            opens = [row for row in opens if row is not None]
+            actions = {row.get("action") for row in opens}
+            if not {
+                "option_sell_to_open", "option_buy_to_open",
+            }.issubset(actions):
+                continue
+            keys = {
+                (row.get("state_key"), row.get("trade_symbol"))
+                for row in opens
+            }
+            short_keys = {
+                (row.get("state_key"), row.get("trade_symbol"))
+                for row in opens
+                if row.get("action") == "option_sell_to_open"
+            }
+            structure_groups.append((keys, short_keys))
+            structured_short_keys.update(short_keys)
+
     income_net = 0.0
     closed_shorts = 0
-    for rows in books.values():
+    consumed_short_keys = set()
+    for keys, short_keys in structure_groups:
+        if short_keys & consumed_short_keys:
+            continue
+        if not all(
+            any(row.get("action") in _CLOSE_ACTIONS for row in books.get(key, ()))
+            for key in keys
+        ):
+            continue
+        income_net += sum(
+            float(row.get("amount") or 0)
+            for key in keys
+            for row in books.get(key, ())
+        )
+        closed_shorts += len(short_keys)
+        consumed_short_keys.update(short_keys)
+
+    all_short_keys = {
+        key for key, rows in books.items()
+        if any(row.get("action") == "option_sell_to_open" for row in rows)
+    }
+    for key, rows in books.items():
+        if key in structured_short_keys:
+            continue
         opened_short = any(row.get("action") == "option_sell_to_open" for row in rows)
         closed = any(row.get("action") in _CLOSE_ACTIONS for row in rows)
         if not (opened_short and closed):
@@ -404,6 +459,7 @@ def _apply_closed_contract_tiles(stats, fills):
         closed_shorts += 1
     stats["income_net"] = income_net
     stats["closed_shorts"] = closed_shorts
+    stats["income_short_contracts"] = len(all_short_keys)
 
 
 def _raw_event(fill):
@@ -454,6 +510,7 @@ def _new_stats():
         # collected until a close makes this a different dollar.
         "income_net": 0.0,
         "closed_shorts": 0,
+        "income_short_contracts": 0,
     }
 
 
@@ -734,9 +791,14 @@ def _day_headline(day_fills, state_by_account, multi_account, stats,
             f.get("uid") for f in opt_fills if id(f) in consumed
         }
         blocked_structure_uids = set()
+        directional_long_uids = set()
+        for hits in (structure_plan or {}).values():
+            for _sentence, uids, _kind, _tip, long_only in hits:
+                if long_only:
+                    directional_long_uids.update(uids)
         if consumed_uids:
             for hits in (structure_plan or {}).values():
-                for _sentence, uids, _kind, _tip in hits:
+                for _sentence, uids, _kind, _tip, _long_only in hits:
                     if consumed_uids.intersection(uids):
                         blocked_structure_uids.update(uids)
         active_planned_uids = planned_uids - blocked_structure_uids
@@ -745,8 +807,13 @@ def _day_headline(day_fills, state_by_account, multi_account, stats,
         for f in opt_fills:
             if f.get("uid") in active_planned_uids:
                 consumed.add(id(f))
-                _apply_option_open_state(f, st, stats)
-        for sentence, uids, kind, tip in completions:
+                _apply_option_open_state(
+                    f,
+                    st,
+                    stats,
+                    directional_long=f.get("uid") in directional_long_uids,
+                )
+        for sentence, uids, kind, tip, _long_only in completions:
             if blocked_structure_uids.intersection(uids):
                 continue
             sentences.append(_tag(sentence, account))
@@ -882,7 +949,7 @@ def _structure_cash(net):
     return "even on cash"
 
 
-def _apply_option_open_state(f, st, stats):
+def _apply_option_open_state(f, st, stats, *, directional_long=False):
     """Apply an STO/BTO fill to running state without composing copy.
 
     Used by same-day structure detection so a named condor still updates
@@ -902,12 +969,17 @@ def _apply_option_open_state(f, st, stats):
         elif occ and occ["option_type"] == "call":
             stats["short_calls"] += 1
     elif f["action"] == "option_buy_to_open":
-        # Structure path (spread / condor / strangle). The long leg is
-        # the hedge, not a separate directional purchase.
         rec["net"] += n
         rec["cash"] += amt
         rec["opened_long"] = True
-        rec["hedge"] = True
+        if directional_long:
+            # A pure long straddle/strangle has no short leg: both buys
+            # are directional risk, not protective wings.
+            stats["long_opens"] += 1
+            stats["long_risk"] += abs(min(amt, 0.0))
+        else:
+            # Defined-risk spread / condor wing.
+            rec["hedge"] = True
 
 
 def _opened_lead(name, fills, exp):
@@ -1046,7 +1118,7 @@ def _try_strangle(group):
 def _all_planned_uids(structure_plan):
     out = set()
     for hits in (structure_plan or {}).values():
-        for _sentence, uids, _kind, _tip in hits:
+        for _sentence, uids, _kind, _tip, _long_only in hits:
             out.update(uids)
     return out
 
@@ -1093,7 +1165,8 @@ def _structure_legs_overlap(struct_fills, contract_fills, net_cache):
 def _plan_open_structures(all_fills):
     """Name iron condor / vertical / strangle groups whose opens span ≤7 days.
 
-    Returns ``{(last_open_date, state_key): [(sentence, uids, kind), ...]}``
+    Returns ``{(last_open_date, state_key):
+    [(sentence, uids, kind, tip, long_only), ...]}``
     so the review names the structure when the last wing lands. Earlier
     wings must still be open that day, and every leg must be the same size.
     """
@@ -1137,7 +1210,12 @@ def _plan_open_structures(all_fills):
             last = max(f["date"] for f in struct_fills)
             sk = struct_fills[0]["state_key"]
             uids = [f["uid"] for f in struct_fills]
-            plan.setdefault((last, sk), []).append((sentence, uids, kind, tip))
+            long_only = all(
+                f["action"] == "option_buy_to_open" for f in struct_fills
+            )
+            plan.setdefault((last, sk), []).append(
+                (sentence, uids, kind, tip, long_only)
+            )
     return plan
 
 
@@ -2694,7 +2772,7 @@ def build_position_story(
     # chart tooltip) so a re-sort cannot put the nickname back.
     layout_story_items(story_items, account_labels)
     _mask_story_account_labels(story_items, story_markers, stats, label_tenants)
-    _apply_closed_contract_tiles(stats, fills)
+    _apply_closed_contract_tiles(stats, fills, structure_plan)
 
     return story_items, story_markers, stats
 
@@ -2944,6 +3022,8 @@ def _story_tiles(stats):
         # are the same dollar and the tile stays "Income strategy".
         show_net = (
             int(stats.get("closed_shorts") or 0) > 0
+            and int(stats.get("closed_shorts") or 0)
+                == int(stats.get("income_short_contracts") or 0)
             and net is not None
             and abs(float(net) - float(stats["premium_collected"])) > 1
         )
