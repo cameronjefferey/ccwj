@@ -558,6 +558,39 @@ def _limited_rows(rows, limit, show_all):
     return rows[:limit], len(rows) - limit
 
 
+def _position_detail_display_totals(trade_outcomes, trades):
+    """Totals for the complete result sets, before display pagination."""
+    def _number(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return 0.0
+        return 0.0 if pd.isna(number) else number
+
+    outcomes = list(trade_outcomes or [])
+    raw_trades = list(trades or [])
+    plain = [row for row in outcomes if not row.get("vertical")]
+    vertical_count = len(outcomes) - len(plain)
+    return {
+        "closed": {
+            "cost": round(sum(_number(row.get("cost")) for row in plain), 2),
+            "proceeds": round(
+                sum(_number(row.get("proceeds")) for row in plain), 2
+            ),
+            "pnl": round(
+                sum(_number(row.get("pnl")) for row in outcomes), 2
+            ),
+            "show_cost_totals": bool(plain) and vertical_count == 0,
+        },
+        "raw": {
+            "count": len(raw_trades),
+            "cash": round(
+                sum(_number(row.get("amount")) for row in raw_trades), 2
+            ),
+        },
+    }
+
+
 def _present_fill(row, today):
     """Readable contract text, and don't show a fee the broker hasn't posted."""
     from app.option_formatting import parse_occ
@@ -4368,6 +4401,7 @@ def position_detail(symbol):
         app.logger.exception("all-in cost failed for %s", safe_symbol)
         all_in_costs = []
     _align_structure_names(strategy_rows, option_matrices)
+    display_totals = _position_detail_display_totals(trade_outcomes, trades)
     _show_all = request.args.get("show") == "all"
     trade_outcomes, legs_hidden = _limited_rows(
         trade_outcomes, _LEGS_PAGE, _show_all)
@@ -4402,6 +4436,7 @@ def position_detail(symbol):
         breakdown_totals=breakdown_totals,
         breakdown_fees_total=round(breakdown_fees_total, 2),
         trades=trades,
+        display_totals=display_totals,
         log_hidden=log_hidden,
         legs_hidden=legs_hidden,
         review_hidden=review_hidden,

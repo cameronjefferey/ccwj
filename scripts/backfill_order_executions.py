@@ -36,6 +36,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+def backfill_failed(summary) -> bool:
+    """True when any account was only partially read or failed to write."""
+    return bool(summary.get("fetch_errors") or summary.get("write_errors"))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -107,7 +112,7 @@ def main(argv=None) -> int:
             secrets[user_id] = get_snaptrade_user(user_id)
         snap = secrets[user_id]
         if not snap:
-            return []
+            raise RuntimeError("SnapTrade user credentials are unavailable")
         return load_order_history(
             client,
             snap["snaptrade_user_id"],
@@ -126,7 +131,7 @@ def main(argv=None) -> int:
         upsert=upsert,
     )
     print(format_backfill_summary(summary, dataset=dataset, dry_run=args.dry_run))
-    if summary["write_errors"] and not args.dry_run:
+    if backfill_failed(summary):
         return 1
     return 0
 
