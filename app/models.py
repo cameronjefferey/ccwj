@@ -2865,6 +2865,9 @@ def get_snaptrade_accounts(user_id):
     """
     if user_id is None:
         return []
+    if _is_ephemeral_demo_user(user_id):
+        from app.demo_guard import demo_snaptrade_account_row
+        return [demo_snaptrade_account_row()]
 
     def _load():
         return fetch_all(
@@ -2884,6 +2887,12 @@ def get_snaptrade_accounts(user_id):
 
 def get_snaptrade_account(user_id, snaptrade_account_id):
     """Return one SnapTrade account row, or None."""
+    if _is_ephemeral_demo_user(user_id):
+        from app.demo_guard import demo_snaptrade_account_row
+        row = demo_snaptrade_account_row()
+        if str(snaptrade_account_id or "") == str(row["snaptrade_account_id"]):
+            return row
+        return None
     return fetch_one(
         "SELECT id, snaptrade_account_id, tenant_id, institution_account_id, "
         "broker_slug, account_number_masked, "
