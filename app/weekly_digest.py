@@ -1,14 +1,16 @@
 """Weekly digest trades, in the same groups the app already shows.
 
-Net return is the realized result of trades that closed in the ISO week.
-A vertical spread is one trade: the same lot split and same short/long
-pairing as the movers card and the position page (one root, so SPX and
-SPXW share a book; each order is its own lot). The dollar is the net
-fill cash — premiums in and out, minus broker fees, plus a non-zero
-expiry credit. Dividends are a separate line and are not added in.
-That sum is the same number as Overview's "Trades this week" realized
-total (each closed leg's ``total_pnl``) once the two legs of a spread
-are added together instead of ranked on their own.
+Realized P&L (closed) is the realized result of trades that closed in
+the ISO week. A stock sale closed that week still reports the session's
+lifetime realized P&L since the shares were opened, which can be months
+earlier. A vertical spread is one trade: the same lot split and same
+short/long pairing as the movers card and the position page (one root,
+so SPX and SPXW share a book; each order is its own lot). The dollar is
+the net fill cash — premiums in and out, minus broker fees, plus a
+non-zero expiry credit. Dividends are a separate line and are not added
+in. That sum is the same number as Overview's "Trades this week"
+realized total (each closed leg's ``total_pnl``) once the two legs of a
+spread are added together instead of ranked on their own.
 
 Paper / Alpaca Paper accounts are left out, including a paper-only
 book. A paper week is not mailed as a real result. If the paper
@@ -292,6 +294,16 @@ def grouped_option_trades(fills, week_start, week_end):
         if not detail:
             continue
         expired = status == "Expired"
+        open_dates = [
+            _as_date(leg.get("open_date"))
+            for leg in legs
+            if _as_date(leg.get("open_date")) is not None
+        ]
+        if not open_dates:
+            grouped_open = _as_date(row.get("open_date"))
+            if grouped_open is not None:
+                open_dates.append(grouped_open)
+        open_d = min(open_dates) if open_dates else None
         trades.append({
             "symbol": symbol,
             "detail": detail,
@@ -299,6 +311,7 @@ def grouped_option_trades(fills, week_start, week_end):
             "pnl": pnl,
             "expired": expired,
             "kind": "option",
+            "open_date": open_d.isoformat() if open_d else "",
             "close_date": close_d.isoformat(),
             "tenant_id": str(row.get("tenant_id") or ""),
         })
@@ -329,10 +342,32 @@ def equity_closed_trades(rows):
             "pnl": pnl,
             "expired": False,
             "kind": "equity",
+            "open_date": str(row.get("open_date") or "")[:10],
             "close_date": str(row.get("close_date") or "")[:10],
             "tenant_id": str(row.get("tenant_id") or ""),
         })
     return out
+
+
+def opened_before_week_note(open_date, week_start) -> str:
+    """`` (opened May 11)`` when the trade started before this ISO week."""
+    opened = _as_date(open_date)
+    start = _as_date(week_start)
+    if opened is None or start is None or opened >= start:
+        return ""
+    stamp = f"{opened:%b} {opened.day}"
+    if opened.year != start.year:
+        stamp = f"{stamp}, {opened.year}"
+    return f" (opened {stamp})"
+
+
+def digest_trade_display_label(trade, week_start) -> str:
+    """Best/worst label, with the open date when the hold began earlier."""
+    label = str((trade or {}).get("label") or "")
+    note = opened_before_week_note((trade or {}).get("open_date"), week_start)
+    if note and note not in label:
+        return f"{label}{note}"
+    return label
 
 
 def summarize_closed_trades(trades, *, dividends=0.0, week_start=None):
@@ -343,7 +378,12 @@ def summarize_closed_trades(trades, *, dividends=0.0, week_start=None):
     inside that sum. Wins and losses count a spread once. A scratch
     (exactly $0) is a closed trade and is neither a win nor a loss.
     Best and worst are the grouped trades, labeled the way the app
-    labels a mover (``SPXW 10× 7730/7735C spread +$975.56``).
+    labels a mover (``SPXW 10× 7730/7735C spread +$975.56``). A trade
+    opened before ``week_start`` adds ``(opened May 11)`` so a
+    multi-month stock sale is not read as a same-week result.
+    ``show_kind_split`` is true when both options and stock sales
+    closed. ``stock_lifetime_note`` is true when any stock sale was
+    opened before the week.
     """
     rows = list(trades or [])
     net = round(sum(float(t["pnl"]) for t in rows), 2)
@@ -371,6 +411,13 @@ def summarize_closed_trades(trades, *, dividends=0.0, week_start=None):
 
     start = _as_date(week_start)
     week_label = f"week of {start:%b %d}" if start else "this past week"
+    option_rows = [t for t in rows if t.get("kind") == "option"]
+    stock_rows = [t for t in rows if t.get("kind") == "equity"]
+    options_pnl = round(sum(float(t["pnl"]) for t in option_rows), 2)
+    stock_pnl = round(sum(float(t["pnl"]) for t in stock_rows), 2)
+    stock_lifetime_note = any(
+        opened_before_week_note(t.get("open_date"), start) for t in stock_rows
+    )
     return {
         "week_start": start.isoformat() if start else "",
         "week_label": week_label,
@@ -382,12 +429,18 @@ def summarize_closed_trades(trades, *, dividends=0.0, week_start=None):
         "trades_closed": len(rows),
         "num_winners": winners,
         "num_losers": losers,
+        "options_closed": len(option_rows),
+        "stock_closed": len(stock_rows),
+        "options_pnl": options_pnl,
+        "stock_pnl": stock_pnl,
+        "show_kind_split": bool(option_rows) and bool(stock_rows),
+        "stock_lifetime_note": stock_lifetime_note,
         "best_symbol": (best or {}).get("symbol"),
         "best_pnl": None if best is None else float(best["pnl"]),
-        "best_label": None if best is None else best["label"],
+        "best_label": None if best is None else digest_trade_display_label(best, start),
         "worst_symbol": (worst or {}).get("symbol"),
         "worst_pnl": None if worst is None else float(worst["pnl"]),
-        "worst_label": None if worst is None else worst["label"],
+        "worst_label": None if worst is None else digest_trade_display_label(worst, start),
         "trades": rows,
     }
 

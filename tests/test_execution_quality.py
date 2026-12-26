@@ -703,7 +703,8 @@ def test_verdicts_landed_groups_put_spread_as_one_net():
     assert "$3,894" in vicr["sentence"]
     fn = landed[0]
     assert fn["structure"] is None
-    assert "Sold the $600 call" in fn["action"]
+    assert "Sold to close the $600 call" in fn["action"]
+    assert "Sold the $600 call" not in fn["action"]
 
 
 def test_verdicts_landed_does_not_fuse_two_tenants():
@@ -996,3 +997,42 @@ def test_exit_notes_stay_with_their_tenant_for_same_contract():
     assert "closing early avoided $820" not in first_text
     assert "closing early avoided $820" in second_text
     assert "expired worthless" not in second_text
+
+
+def test_long_option_verdict_says_sold_to_close_short_says_bought_back():
+    long_row = _row(
+        symbol="XYZ",
+        trade_symbol="XYZ   250620C00010000",
+        option_strike=100.0,
+        direction="Bought",
+        expired_worthless=False,
+        intrinsic_at_expiry=8.0,
+        early_close_vs_expiry_delta=-25.0,
+        option_expiry=_TODAY,
+    )
+    short_row = _row(
+        option_expiry=_TODAY,
+        early_close_vs_expiry_delta=-45.0,
+    )
+    landed = verdicts_landed(
+        pd.DataFrame([long_row, short_row]), _TODAY - timedelta(days=6), _TODAY,
+    )
+    long_v = next(v for v in landed if v["symbol"] == "XYZ")
+    short_v = next(v for v in landed if v["symbol"] == "SOFI")
+    assert long_v["sentence"].startswith("You sold to close the $100 call")
+    assert "You sold the $100 call" not in long_v["sentence"]
+    assert long_v["action"] == (
+        "Sold to close the $100 call early; it was worth more at expiry."
+    )
+    assert short_v["sentence"].startswith("You bought back the $7 call")
+    assert short_v["action"] == (
+        "Bought back the $7 call; it expired worthless anyway."
+    )
+    summary = summarize_execution(
+        pd.DataFrame([long_row, short_row]), min_graded=1, today=_TODAY,
+    )
+    titles = " ".join(ex["desc"] for ex in summary["examples"])
+    assert "Sold to close the $100 call" in titles
+    assert "early" in titles
+    assert "Sold the $100 call" not in titles
+    assert "Bought back the $7 call" in titles

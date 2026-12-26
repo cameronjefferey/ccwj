@@ -275,16 +275,18 @@ def _wrap_html(*, title: str, inner_html: str, unsubscribe_url: Optional[str] = 
             "</p>"
         )
     return (
-        '<!DOCTYPE html><html><body style="margin:0;padding:0;'
+        '<!DOCTYPE html><html><head>'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '</head><body style="margin:0;padding:0;'
         'background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;">'
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
-        'style="background:#f4f5f7;padding:24px 0;"><tr><td align="center">'
+        'style="background:#f4f5f7;padding:24px 12px;"><tr><td align="center">'
         '<table role="presentation" width="560" cellpadding="0" cellspacing="0" '
         'style="background:#ffffff;border-radius:12px;overflow:hidden;'
-        'border:1px solid #e5e7eb;">'
-        f'<tr><td style="background:{_ACCENT};padding:18px 28px;">'
+        'border:1px solid #e5e7eb;width:100%;max-width:560px;">'
+        f'<tr><td style="background:{_ACCENT};padding:18px 20px;">'
         '<span style="color:#fff;font-size:18px;font-weight:700;">HappyTrader</span></td></tr>'
-        f'<tr><td style="padding:28px;">'
+        f'<tr><td style="padding:20px;">'
         f'<h1 style="margin:0 0 16px;font-size:20px;color:#1a1a2e;">{title}</h1>'
         f'{inner_html}{foot}'
         '</td></tr></table>'
@@ -534,10 +536,13 @@ def build_weekly_summary_email(
     ``summary`` keys (all optional; missing → omitted from the email):
       week_label, total_return (realized closed trades; dividends are
       not included), dividends, trades_closed, num_winners, num_losers,
-      best_label / worst_label (grouped trade, dollar included).
+      best_label / worst_label (grouped trade, dollar included),
+      show_kind_split, options_pnl, stock_pnl, stock_lifetime_note.
     """
     week = summary.get("week_label") or "this past week"
     subject = f"Your HappyTrader week: {week}"
+    realized_label = "Realized P&L (closed)"
+    stock_note = "Stock sales show lifetime realized P&L since open."
 
     def _trade_text(label_key, symbol_key, pnl_key):
         label = summary.get(label_key)
@@ -550,9 +555,16 @@ def build_weekly_summary_email(
 
     best_text = _trade_text("best_label", "best_symbol", "best_pnl")
     worst_text = _trade_text("worst_label", "worst_symbol", "worst_pnl")
+    show_split = bool(summary.get("show_kind_split"))
+    show_stock_note = bool(summary.get("stock_lifetime_note"))
 
     lines = [f"Hi {username},", "", f"Here's how your week went ({week}):", ""]
-    lines.append(f"  Net return:   {_money(summary.get('total_return'))}")
+    lines.append(f"  {realized_label}: {_money(summary.get('total_return'))}")
+    if show_split:
+        lines.append(f"    Options:     {_money(summary.get('options_pnl'))}")
+        lines.append(f"    Stock sales: {_money(summary.get('stock_pnl'))}")
+    if show_stock_note:
+        lines.append(f"  {stock_note}")
     if summary.get("dividends"):
         lines.append(f"  Dividends:    {_money(summary.get('dividends'))}")
     if summary.get("trades_closed") is not None:
@@ -574,28 +586,50 @@ def build_weekly_summary_email(
     body = "\n".join(lines)
 
     rows = [
-        ("Net return", _money(summary.get("total_return"))),
+        (realized_label, _money(summary.get("total_return")), "headline"),
     ]
+    if show_split:
+        rows.append(("Options", _money(summary.get("options_pnl")), "sub"))
+        rows.append(("Stock sales", _money(summary.get("stock_pnl")), "sub"))
+    if show_stock_note:
+        rows.append((stock_note, "", "note"))
     if summary.get("dividends"):
-        rows.append(("Dividends", _money(summary.get("dividends"))))
+        rows.append(("Dividends", _money(summary.get("dividends")), "headline"))
     if summary.get("trades_closed") is not None:
         wl = ""
         if summary.get("num_winners") is not None and summary.get("num_losers") is not None:
             wl = f" ({summary.get('num_winners')}W / {summary.get('num_losers')}L)"
-        rows.append(("Trades closed", f"{summary.get('trades_closed')}{wl}"))
+        rows.append(("Trades closed", f"{summary.get('trades_closed')}{wl}", "headline"))
     if best_text:
-        rows.append(("Best trade", best_text))
+        rows.append(("Best trade", best_text, "headline"))
     if worst_text:
-        rows.append(("Worst trade", worst_text))
-    rows_html = "".join(
-        f'<tr><td style="padding:6px 0;color:#9aa0a6;font-size:14px;">{_html(label)}</td>'
-        f'<td style="padding:6px 0;color:#1a1a2e;font-size:14px;font-weight:600;text-align:right;">{_html(val)}</td></tr>'
-        for label, val in rows
-    )
+        rows.append(("Worst trade", worst_text, "headline"))
+
+    def _row_html(label, val, kind):
+        if kind == "note":
+            return (
+                '<tr><td colspan="2" style="padding:4px 0 8px;color:#9aa0a6;'
+                f'font-size:12px;line-height:1.4;">{_html(label)}</td></tr>'
+            )
+        if kind == "sub":
+            return (
+                f'<tr><td style="padding:2px 0 2px 14px;color:#9aa0a6;font-size:13px;">'
+                f'{_html(label)}</td>'
+                f'<td style="padding:2px 0;color:#3c4043;font-size:13px;font-weight:600;'
+                f'text-align:right;vertical-align:top;">{_html(val)}</td></tr>'
+            )
+        return (
+            f'<tr><td style="padding:6px 0;color:#9aa0a6;font-size:14px;'
+            f'vertical-align:top;">{_html(label)}</td>'
+            f'<td style="padding:6px 0;color:#1a1a2e;font-size:14px;font-weight:600;'
+            f'text-align:right;vertical-align:top;word-break:break-word;">{_html(val)}</td></tr>'
+        )
+
+    rows_html = "".join(_row_html(label, val, kind) for label, val, kind in rows)
     verdicts_html = ""
     if verdicts:
         items = "".join(
-            f'<li style="margin:4px 0;color:#3c4043;font-size:14px;">'
+            f'<li style="margin:4px 0;color:#3c4043;font-size:14px;word-break:break-word;">'
             f'<strong>{_html(v.get("symbol"))}</strong>: {_html(v.get("sentence"))}</li>'
             for v in verdicts[:5]
         )
