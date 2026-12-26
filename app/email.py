@@ -37,6 +37,7 @@ from html import escape
 import json
 import logging
 import os
+import re
 import smtplib
 import ssl
 import urllib.error
@@ -50,6 +51,21 @@ _log = logging.getLogger(__name__)
 def _html(value) -> str:
     """Escape a dynamic value before interpolating it into email HTML."""
     return escape(str(value if value is not None else ""), quote=True)
+
+
+_OPENED_SUFFIX = re.compile(r"^(.*)( \(opened [^)]+\))$")
+
+
+def _trade_value_html(value) -> str:
+    """Escape a Best/Worst label, keeping ``(opened May 11)`` on one line."""
+    text = str(value if value is not None else "")
+    match = _OPENED_SUFFIX.match(text)
+    if not match:
+        return _html(text)
+    return (
+        f"{_html(match.group(1))}"
+        f'<span style="white-space:nowrap;">{_html(match.group(2))}</span>'
+    )
 
 
 def _selected_backend() -> str:
@@ -601,9 +617,9 @@ def build_weekly_summary_email(
             wl = f" ({summary.get('num_winners')}W / {summary.get('num_losers')}L)"
         rows.append(("Trades closed", f"{summary.get('trades_closed')}{wl}", "headline"))
     if best_text:
-        rows.append(("Best trade", best_text, "headline"))
+        rows.append(("Best trade", best_text, "trade"))
     if worst_text:
-        rows.append(("Worst trade", worst_text, "headline"))
+        rows.append(("Worst trade", worst_text, "trade"))
 
     def _row_html(label, val, kind):
         if kind == "note":
@@ -618,11 +634,12 @@ def build_weekly_summary_email(
                 f'<td style="padding:2px 0;color:#3c4043;font-size:13px;font-weight:600;'
                 f'text-align:right;vertical-align:top;">{_html(val)}</td></tr>'
             )
+        rendered = _trade_value_html(val) if kind == "trade" else _html(val)
         return (
             f'<tr><td style="padding:6px 0;color:#9aa0a6;font-size:14px;'
             f'vertical-align:top;">{_html(label)}</td>'
             f'<td style="padding:6px 0;color:#1a1a2e;font-size:14px;font-weight:600;'
-            f'text-align:right;vertical-align:top;word-break:break-word;">{_html(val)}</td></tr>'
+            f'text-align:right;vertical-align:top;word-break:break-word;">{rendered}</td></tr>'
         )
 
     rows_html = "".join(_row_html(label, val, kind) for label, val, kind in rows)

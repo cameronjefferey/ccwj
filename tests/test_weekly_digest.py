@@ -705,10 +705,10 @@ def test_mixed_digest_breaks_out_options_and_multi_month_stock_sales():
     assert "$80.00" in html
     assert "-$750.00" in html
     assert "Stock sales show lifetime realized P&amp;L since open." in html
-    assert "HOLD -$800.00 (opened May 11)" in html
+    assert "HOLD -$800.00" in html
+    assert "(opened May 11)" in html
+    assert 'white-space:nowrap;"> (opened May 11)</span>' in html
     assert "Net return" not in html
-    out = Path("/tmp/weekly_digest_mixed_preview.html")
-    out.write_text(html, encoding="utf-8")
 
 
 def test_stock_only_multi_month_sale_notes_lifetime_pnl_without_a_split():
@@ -728,6 +728,7 @@ def test_stock_only_multi_month_sale_notes_lifetime_pnl_without_a_split():
     assert "HOLD -$800.00 (opened May 11)" in body
     assert ">Options<" not in html
     assert "Stock sales show lifetime realized P&amp;L since open." in html
+    assert 'white-space:nowrap;"> (opened May 11)</span>' in html
 
 
 def test_best_worst_open_date_includes_year_when_hold_started_earlier():
