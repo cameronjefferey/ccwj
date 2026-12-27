@@ -600,6 +600,7 @@ def main():
             FROM {DS}.int_strategy_classification
             WHERE trade_group_type = 'option_contract'
               AND status = 'Closed'
+              AND COALESCE(close_type, '') != 'Settlement pending'
             GROUP BY tkey, strategy
         """
         d12c = q(client, sql12_c).set_index(["tkey", "strategy"])
