@@ -1537,9 +1537,11 @@
                         <li>
                             <a class="dropdown-item {% if ep == 'profile' %}active{% endif %}" href="{{ url_for('profile', tab='preferences') }}">Settings</a>
                         </li>
+                        {% if not is_demo_user %}
                         <li>
                             <a class="dropdown-item {% if ep == 'get_started' %}active{% endif %}" href="{{ url_for('get_started') }}">Get started</a>
                         </li>
+                        {% endif %}
                         {% if has_real_brokerage and not simple_view %}
                         <li>
                             <a class="dropdown-item {% if ep == 'paper_practice' %}active{% endif %}" href="{{ url_for('paper_practice') }}">Practice</a>

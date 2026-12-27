@@ -177,6 +177,36 @@ def token_from_id(value) -> str | None:
     return value[len(DEMO_SESSION_PREFIX):]
 
 
+def demo_snaptrade_account_row() -> dict:
+    """Display-only account row for the public demo mirror.
+
+    Demo sessions are not Postgres users, so ``snaptrade_accounts`` has
+    no row for them. Pages that decide "connected" from that table
+    otherwise treat the demo as a brand-new signup.
+    """
+    tenant = demo_tenant_row()
+    name = tenant.get("display_nickname") or tenant.get("account_name") or DEMO_ACCOUNT_NAME
+    return {
+        "id": None,
+        "snaptrade_account_id": "demo-account",
+        "tenant_id": DEMO_TENANT_ID,
+        "institution_account_id": None,
+        "broker_slug": "demo",
+        "account_number_masked": None,
+        "account_name": tenant.get("account_name") or DEMO_ACCOUNT_NAME,
+        "display_nickname": name,
+        "first_sync_completed": True,
+        "last_sync_at": None,
+        "holdings_last_successful_sync": None,
+        "last_sync_error": None,
+        "connection_broken_at": None,
+        "brokerage_authorization_id": None,
+        "last_force_refresh_at": None,
+        "early_broker_cohort": False,
+        "created_at": None,
+    }
+
+
 def demo_tenant_row() -> dict:
     """The public mirror tenant, with the owning Postgres user id removed."""
     row = None

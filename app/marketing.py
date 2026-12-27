@@ -763,6 +763,14 @@ def get_started():
     still waiting on data: a manage path with Connect another account
     prominent. /first-look 301s here.
     """
+    from app.utils import is_demo_user
+    # The public demo already has a mirror. Get started is the
+    # first-run connect screen, and a demo session has no SnapTrade
+    # user of its own, so that screen used to ask the visitor to
+    # connect a brokerage.
+    if is_demo_user():
+        return redirect(url_for("weekly_review"))
+
     tenant_ids = get_tenant_ids_for_user(current_user.id) or []
     has_uploaded = len(tenant_ids) > 0
 
