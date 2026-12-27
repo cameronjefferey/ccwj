@@ -71,9 +71,9 @@ def test_counts_and_best_worst_are_grouped_trades():
 
 
 def test_net_return_is_realized_trades_and_dividends_stay_separate():
-    """Net return matches Overview 'Trades this week' realized, after
-    pairing each spread. Dividends are not inside it. An equity session
-    closed the same week is part of that realized total."""
+    """Realized P&L (closed) matches Overview 'Trades this week' realized,
+    after pairing each spread. Dividends are not inside it. An equity
+    session closed the same week is part of that realized total."""
     trades = _spxw_trades() + equity_closed_trades(
         [{"symbol": "JEPI", "total_pnl": 100.0, "tenant_id": "snaptrade:sara"}]
     )
@@ -417,18 +417,36 @@ def test_rendered_weekly_email_uses_grouped_labels(monkeypatch, tmp_path):
         unsubscribe_url="https://happytrader.me/email/unsubscribe/preview",
     )
     html = captured["html_body"]
-    assert "Your week: week of Sep 28" in html
+    body = captured["body"]
+    assert "Week of Sep 28" in html
+    assert "Your week in review" in html
+    assert "This week's trading" in html
     assert "-$821.08" in html
-    assert "$175.65" in html
-    assert "5 (4W / 1L)" in html
+    assert "$175.65" in html or "+$175.65" in html
+    assert "5 options trades closed this week" in html
+    assert "4 wins, 1 loss" in html
     assert "SPXW 10× 7730/7735C spread (expired) +$975.56" in html
     assert "SPXW 10× 7650/7655C spread -$3,574.44" in html
     assert "$10,780.90" not in html
     assert "$8,903.10" not in html
+    assert "Long-term positions closed" not in html
+    assert "Combined realized P&amp;L (closed)" not in html
+    assert "Net return" not in html
+    assert "#0a0e17" in html
+    assert "happy" in html and "trader" in html
+    assert "You sold to close the $1100 call" in html
+    assert "You sold to close the $1000 call" in html
+    assert "You sold the $1100 call" not in html
+    assert "You bought back the $300 call" in html
+    assert "Beat holding by $24,171.17" in html
+    assert "Gave up $4,222.00 vs holding" in html
+    assert "Gave up $290.00 vs holding" in html
     assert "beat holding by $24,171.17" in html
     assert "would have been $4,222 better" in html
     assert "gave up $290" in html
     assert "$241.71" not in html
+    assert "This week's trading" in body
+    assert "You sold to close the $1100 call" in body
     out = Path("/tmp/weekly_digest_preview.html")
     out.write_text(html, encoding="utf-8")
     preview = tmp_path / "weekly_digest_preview.html"
@@ -449,6 +467,7 @@ def test_preview_week_pins_sql_and_cron_sql_stays():
         pinned = _sql_for_week(sql, WEEK)
         assert "SELECT @week_start AS week_start" in pinned
         assert "MAX(week_start)" not in pinned
+    assert "s.open_date" in _WEEK_EQUITY_SQL
     assert _verdicts_sql_for_week(None) == _VERDICTS_SQL
     week_sql = _verdicts_sql_for_week(WEEK)
     assert "DATE_ADD(@week_start, INTERVAL 6 DAY)" in week_sql
@@ -483,7 +502,7 @@ def test_preview_html_does_not_send(monkeypatch):
     html = render_weekly_digest_html(
         object(), object(), 1, ["snaptrade:real"], "ada", WEEK,
     )
-    assert "week of Sep 28" in html
+    assert "Week of Sep 28" in html
     assert "-$821.08" in html
 
 
@@ -584,3 +603,246 @@ def test_admin_digest_preview_renders_without_sending(monkeypatch):
     assert seen["username"] == "testingcameron"
     assert seen["tenant_ids"] == ["snaptrade:real"]
     assert sent == []
+
+
+WEEK_DEC = date(2026, 12, 21)
+
+
+def _option_trade(symbol, pnl, *, open_date, close_date, detail=None):
+    detail = detail or f"1× {symbol} 100C"
+    return {
+        "symbol": symbol,
+        "detail": detail,
+        "label": digest_trade_label(symbol, detail, pnl),
+        "pnl": pnl,
+        "expired": False,
+        "kind": "option",
+        "open_date": open_date,
+        "close_date": close_date,
+        "tenant_id": "snaptrade:synth",
+    }
+
+
+def _stock_trade(symbol, pnl, *, open_date, close_date):
+    rows = equity_closed_trades([{
+        "symbol": symbol,
+        "total_pnl": pnl,
+        "open_date": open_date,
+        "close_date": close_date,
+        "tenant_id": "snaptrade:synth",
+    }])
+    return rows[0]
+
+
+def _render_digest(summary):
+    from app.email import build_weekly_summary_email
+
+    return build_weekly_summary_email(
+        username="ada",
+        summary=summary,
+        dashboard_url="https://happytrader.me/overview",
+        unsubscribe_url="https://happytrader.me/email/unsubscribe/preview",
+    )
+
+
+def test_options_only_digest_stays_uncluttered():
+    trades = [
+        _option_trade("XYZ", 120.0, open_date="2026-12-21", close_date="2026-12-22"),
+        _option_trade("XYZ", -40.0, open_date="2026-12-22", close_date="2026-12-23",
+                      detail="1× XYZ 105C"),
+    ]
+    summary = summarize_closed_trades(trades, dividends=12.5, week_start=WEEK_DEC)
+    assert summary["week_pnl"] == 80.0
+    assert summary["earlier_pnl"] == 0.0
+    assert summary["week_best_label"] == "XYZ 1× 100C +$120.00"
+    assert summary["week_worst_label"] == "XYZ 1× 105C -$40.00"
+    _subject, body, html = _render_digest(summary)
+    for text in (body, html):
+        assert "This week's trading" in text
+        assert "Long-term positions closed" not in text
+        assert "Combined realized P&L (closed)" not in text
+        assert "Net return" not in text
+        assert "lifetime realized" not in text
+    assert "Options" in html
+    assert "+$80.00" in html
+    assert "2 options trades closed this week" in html
+    assert "1 win, 1 loss" in html
+    assert "+$12.50" in html
+    assert "#0a0e17" in html
+    assert "color-scheme" in html
+
+
+def test_stock_only_same_week_digest_stays_uncluttered():
+    trades = [
+        _stock_trade("AAA", 80.0, open_date="2026-12-21", close_date="2026-12-22"),
+        _stock_trade("BBB", -25.0, open_date="2026-12-22", close_date="2026-12-23"),
+    ]
+    summary = summarize_closed_trades(trades, week_start=WEEK_DEC)
+    assert summary["week_pnl"] == 55.0
+    assert not summary["earlier_trades"]
+    _subject, body, html = _render_digest(summary)
+    for text in (body, html):
+        assert "This week's trading" in text
+        assert "Long-term positions closed" not in text
+        assert "Combined realized P&L (closed)" not in text
+        assert "lifetime realized" not in text
+    assert "Stocks" in html
+    assert "+$55.00" in html
+
+
+def test_mixed_digest_one_earlier_stock_sale():
+    trades = [
+        _option_trade("XYZ", 120.0, open_date="2026-12-22", close_date="2026-12-23"),
+        _option_trade("XYZ", -40.0, open_date="2026-12-21", close_date="2026-12-22",
+                      detail="1× XYZ 105C"),
+        _stock_trade("HOLD", -800.0, open_date="2026-05-11", close_date="2026-12-21"),
+    ]
+    summary = summarize_closed_trades(trades, dividends=12.5, week_start=WEEK_DEC)
+    assert summary["week_pnl"] == 80.0
+    assert summary["earlier_pnl"] == -800.0
+    assert summary["net_return"] == -720.0
+    assert round(summary["week_pnl"] + summary["earlier_pnl"], 2) == summary["net_return"]
+    _subject, body, html = _render_digest(summary)
+    assert "This week's trading" in body
+    assert "Long-term positions closed (1 sale)" in body
+    assert "HOLD  -$800.00" in body
+    assert "Opened May 11 · sold Dec 21" in body
+    assert "Combined realized P&L (closed)" in body
+    assert "-$720.00" in body
+    assert "This week's trading" in html
+    assert "Long-term positions closed" in html
+    assert "1 sale" in html
+    assert "HOLD" in html
+    assert "-$800.00" in html
+    assert 'white-space:nowrap;">Opened May 11</span>' in html
+    assert 'white-space:nowrap;">sold Dec 21</span>' in html
+    assert "Combined realized P&amp;L (closed)" in html
+    assert "Options + long-term stock sales" in html
+    assert "-$720.00" in html
+    assert "+$80.00" in html
+    assert "Net return" not in html
+
+
+def test_mixed_digest_multiple_earlier_stock_sales():
+    trades = [
+        _option_trade("XYZ", 120.0, open_date="2026-12-22", close_date="2026-12-23"),
+        _stock_trade("HOLD", -800.0, open_date="2026-05-11", close_date="2026-12-21"),
+        _stock_trade("OLD", -50.0, open_date="2026-06-02", close_date="2026-12-22"),
+        _stock_trade("WIDE", 25.0, open_date="2026-04-01", close_date="2026-12-23"),
+    ]
+    summary = summarize_closed_trades(trades, week_start=WEEK_DEC)
+    assert summary["week_pnl"] == 120.0
+    assert summary["earlier_pnl"] == -825.0
+    assert summary["net_return"] == -705.0
+    _subject, body, html = _render_digest(summary)
+    assert "Long-term positions closed (3 sales)" in body
+    assert "HOLD" in body and "OLD" in body and "WIDE" in body
+    assert "Subtotal: -$825.00" in body
+    assert "Lifetime realized P&L since open, not just this week's move." in body
+    assert "-$705.00" in body
+    assert "3 sales" in html
+    assert "Subtotal" in html
+    assert "-$825.00" in html
+    assert "Lifetime realized P&amp;L since open, not just this week's move." in html
+    assert "Combined realized P&amp;L (closed)" in html
+    assert "-$705.00" in html
+    # Largest absolute earlier sale leads the list.
+    assert html.index("HOLD") < html.index("OLD")
+
+
+def test_earlier_stock_only_week_skips_empty_this_week_card():
+    trades = [
+        _stock_trade("HOLD", -800.0, open_date="2026-05-11", close_date="2026-12-21"),
+        _stock_trade("OLD", 40.0, open_date="2026-03-02", close_date="2026-12-22"),
+    ]
+    summary = summarize_closed_trades(trades, dividends=12.5, week_start=WEEK_DEC)
+    assert not summary["week_trades"]
+    assert summary["earlier_pnl"] == -760.0
+    _subject, body, html = _render_digest(summary)
+    assert "This week's trading" not in body
+    assert "This week's trading" not in html
+    assert "Combined realized P&L (closed)" not in html
+    assert "Long-term positions closed (2 sales)" in body
+    assert "Dividends:" in body
+    assert "+$12.50" in html
+    assert "$0.00" not in html
+
+
+def test_dividends_only_week_has_no_empty_pnl_cards():
+    summary = summarize_closed_trades([], dividends=12.5, week_start=WEEK_DEC)
+    _subject, body, html = _render_digest(summary)
+    assert "This week's trading" not in html
+    assert "Long-term positions closed" not in html
+    assert "Combined realized P&L (closed)" not in html
+    assert "Dividends" in html
+    assert "+$12.50" in html
+    assert "Dividends: +$12.50" in body
+
+
+def test_best_worst_open_date_includes_year_when_hold_started_earlier():
+    trades = [
+        _stock_trade("OLD", -10.0, open_date="2025-11-03", close_date="2026-12-22"),
+        _option_trade("XYZ", 5.0, open_date="2026-12-21", close_date="2026-12-22"),
+    ]
+    summary = summarize_closed_trades(trades, week_start=WEEK_DEC)
+    assert summary["worst_label"] == "OLD -$10.00 (opened Nov 3, 2025)"
+    assert "(opened " not in summary["best_label"]
+    _subject, body, html = _render_digest(summary)
+    assert "Opened Nov 3, 2025" in body
+    assert "Opened Nov 3, 2025" in html
+
+
+def test_long_and_short_verdict_wording_in_weekly_email_and_daily_feed():
+    long_row = _verdict(
+        symbol="LONG",
+        trade_symbol="LONG  261223C00010000",
+        option_strike=100.0,
+        option_expiry=date(2026, 12, 23),
+        direction="Bought",
+        close_date=date(2026, 12, 22),
+        proceeds_from_close=150.0,
+        close_price=1.50,
+        expired_worthless=True,
+        underlying_close_at_expiry=90.0,
+        early_close_vs_expiry_delta=150.0,
+    )
+    short_row = _verdict(
+        symbol="SHRT",
+        trade_symbol="SHRT  261223P00009000",
+        option_type="P",
+        option_strike=90.0,
+        option_expiry=date(2026, 12, 23),
+        direction="Sold",
+        close_date=date(2026, 12, 22),
+        cost_to_close=-40.0,
+        proceeds_from_close=0.0,
+        close_price=0.40,
+        expired_worthless=True,
+        underlying_close_at_expiry=95.0,
+        early_close_vs_expiry_delta=-40.0,
+    )
+    landed = verdicts_landed(pd.DataFrame([long_row, short_row]), WEEK_DEC, date(2026, 12, 27))
+    long_v = next(v for v in landed if v["symbol"] == "LONG")
+    short_v = next(v for v in landed if v["symbol"] == "SHRT")
+    assert long_v["sentence"].startswith("You sold to close the $100 call")
+    assert "You sold the $100 call" not in long_v["sentence"]
+    assert long_v["action"].startswith("Sold to close the $100 call")
+    assert short_v["sentence"].startswith("You bought back the $90 put")
+    assert short_v["action"].startswith("Bought back the $90 put")
+    summary = summarize_closed_trades(
+        [_option_trade("XYZ", 150.0, open_date="2026-12-21", close_date="2026-12-22")],
+        week_start=WEEK_DEC,
+    )
+    summary["verdicts"] = landed
+    _subject, body, html = _render_digest(summary)
+    assert "You sold to close the $100 call" in body
+    assert "You sold to close the $100 call" in html
+    assert "You sold the $100 call" not in body
+    assert "You bought back the $90 put" in body
+    assert "You bought back the $90 put" in html
+    assert "Beat holding by $150.00" in html
+    assert "Gave up $40.00 vs holding" in html
+    assert "border-left:3px solid #28c08a" in html
+    assert "border-left:3px solid #ffb454" in html
+    assert "Early closes, graded against the expiry outcome." in html
+    assert "Early closes, graded against the expiry outcome." in body

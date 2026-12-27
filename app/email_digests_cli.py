@@ -8,10 +8,12 @@ CLI for lifecycle / product-marketing email digests. Run via cron:
 
 Each kind:
   - weekly_summary : recap of the user's most recent trading week.
-                     Net return is grouped closed-trade realized P&L
-                     (spreads count once). Dividends come from
-                     mart_weekly_summary and are not added into that
-                     number. Gated by user_profiles.digest_email.
+                     Realized P&L (closed) is grouped closed-trade
+                     realized P&L (spreads count once). A stock sale
+                     closed that week still reports lifetime realized
+                     P&L since the shares were opened. Dividends come
+                     from mart_weekly_summary and are not added into
+                     that number. Gated by user_profiles.digest_email.
   - weekly_preview : look-ahead — upcoming earnings, option expirations,
                      and projected ex-dividends for currently-held symbols.
                      Gated by user_profiles.weekly_preview_email.
@@ -82,7 +84,7 @@ def _scope_params(bigquery, user_id, tenant_ids, week_start=None):
 # Week identity and dividend cash only. Trade counts, best/worst, and
 # net return are built in Python from grouped fills (see
 # app.weekly_digest). mart_weekly_summary.total_return adds dividends
-# on top of per-leg P&L; the email must not use that as "Net return".
+# on top of per-leg P&L; the email must not use that as the realized total.
 _WEEK_BOUNDS_SQL = f"""
 SELECT week_start,
        SUM(dividends_amount) AS dividends_amount
@@ -149,6 +151,7 @@ SELECT
     s.account,
     s.symbol,
     s.total_pnl,
+    s.open_date,
     s.close_date
 FROM `{_PROJECT}.int_strategy_classification` s
 CROSS JOIN bounds b
@@ -300,9 +303,10 @@ def _query_rows(client, bigquery, sql, user_id, tenant_ids, week_start=None):
 def _build_weekly_summary(client, bigquery, user_id, tenant_ids, week_start=None):
     """One summary for the user's most recent ISO week, or None.
 
-    Net return is grouped closed-trade realized P&L. Dividends are
-    queried from the weekly mart and kept as their own line. Best and
-    worst name the grouped trade, not a single option leg.
+    Realized P&L (closed) is grouped closed-trade realized P&L.
+    Dividends are queried from the weekly mart and kept as their own
+    line. Best and worst name the grouped trade, not a single option
+    leg, and note the open date when the hold began before the week.
     """
     import pandas as pd
 

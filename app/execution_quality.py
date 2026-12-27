@@ -458,8 +458,8 @@ def summarize_execution(df, min_graded=MIN_GRADED_PROFILE, today=None):
             caption = ("vs holding to expiry" if delta < 0
                        else "better than expiry")
         else:
-            title = (f"Sold the {label} early" if delta < 0
-                     else f"Sold the {label} near the highs")
+            title = (f"Sold to close the {label} early" if delta < 0
+                     else f"Sold to close the {label} near the highs")
             caption = ("vs holding to expiry" if delta < 0
                        else "better than expiry")
         closed = ""
@@ -666,8 +666,8 @@ def _verdict_action(row):
             return f"Bought back the {short}; holding would have paid more."
         return f"Bought back the {short} before it finished in the money."
     if delta < 0:
-        return f"Sold the {short} early; it was worth more at expiry."
-    return f"Sold the {short}; the exit beat the expiry outcome."
+        return f"Sold to close the {short} early; it was worth more at expiry."
+    return f"Sold to close the {short}; the exit beat the expiry outcome."
 
 
 def _verdict_money(v) -> str:
@@ -699,7 +699,8 @@ def _verdict_sentence(row):
     Plain result: who closed, whether the option expired worthless or
     finished in the money, and how many dollars the exit made or gave
     up compared with holding to expiry. The dollar is a magnitude; the
-    words carry the direction.
+    words carry the direction. A long option is sold to close; a short
+    option is bought back.
     """
     delta = float(row["early_close_vs_expiry_delta"])
     label = _contract_label(row)
@@ -725,15 +726,15 @@ def _verdict_sentence(row):
         return (f"You bought back the {label}{when}. It finished in "
                 f"the money, so that close beat holding by {money}.")
     if delta < 0 and worthless:
-        return (f"You sold the {label}{when}. It expired worthless, "
-                f"so that sale gave up {money}.")
+        return (f"You sold to close the {label}{when}. It expired worthless, "
+                f"so that close gave up {money}.")
     if delta < 0:
-        return (f"You sold the {label}{when}. Holding to expiry would "
+        return (f"You sold to close the {label}{when}. Holding to expiry would "
                 f"have been {money} better.")
     if worthless:
-        return (f"You sold the {label}{when}. It expired worthless, "
-                f"so that sale beat holding by {money}.")
-    return (f"You sold the {label}{when}. That sale beat holding to "
+        return (f"You sold to close the {label}{when}. It expired worthless, "
+                f"so that close beat holding by {money}.")
+    return (f"You sold to close the {label}{when}. That close beat holding to "
             f"expiry by {money}.")
 
 

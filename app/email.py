@@ -275,16 +275,18 @@ def _wrap_html(*, title: str, inner_html: str, unsubscribe_url: Optional[str] = 
             "</p>"
         )
     return (
-        '<!DOCTYPE html><html><body style="margin:0;padding:0;'
+        '<!DOCTYPE html><html><head>'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '</head><body style="margin:0;padding:0;'
         'background:#f4f5f7;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;">'
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
-        'style="background:#f4f5f7;padding:24px 0;"><tr><td align="center">'
+        'style="background:#f4f5f7;padding:24px 12px;"><tr><td align="center">'
         '<table role="presentation" width="560" cellpadding="0" cellspacing="0" '
         'style="background:#ffffff;border-radius:12px;overflow:hidden;'
-        'border:1px solid #e5e7eb;">'
-        f'<tr><td style="background:{_ACCENT};padding:18px 28px;">'
+        'border:1px solid #e5e7eb;width:100%;max-width:560px;">'
+        f'<tr><td style="background:{_ACCENT};padding:18px 20px;">'
         '<span style="color:#fff;font-size:18px;font-weight:700;">HappyTrader</span></td></tr>'
-        f'<tr><td style="padding:28px;">'
+        f'<tr><td style="padding:20px;">'
         f'<h1 style="margin:0 0 16px;font-size:20px;color:#1a1a2e;">{title}</h1>'
         f'{inner_html}{foot}'
         '</td></tr></table>'
@@ -310,6 +312,103 @@ def _money(val) -> str:
         n = 0.0
     sign = "-" if n < 0 else ""
     return f"{sign}${abs(n):,.2f}"
+
+
+_DIGEST_UI = (
+    "'Instrument Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',"
+    "Roboto,Helvetica,Arial,sans-serif"
+)
+_DIGEST_MONO = (
+    "'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace"
+)
+_DIGEST_PAGE = "#0a0e17"
+_DIGEST_CARD = "#121826"
+_DIGEST_TILE = "#1a2233"
+_DIGEST_LINE = "#243049"
+_DIGEST_INK = "#e8edf7"
+_DIGEST_MUTED = "#8a97b1"
+_DIGEST_FOOT = "#7d8aa3"
+_DIGEST_BLUE = "#5b8cff"
+_DIGEST_GAIN = "#28c08a"
+_DIGEST_LOSS = "#f0556d"
+_DIGEST_AMBER = "#ffb454"
+
+
+def _digest_signed_money(val) -> str:
+    try:
+        n = round(float(val or 0), 2)
+    except (TypeError, ValueError):
+        n = 0.0
+    if n > 0:
+        return f"+${n:,.2f}"
+    if n < 0:
+        return f"-${abs(n):,.2f}"
+    return "$0.00"
+
+
+def _digest_pnl_color(val) -> str:
+    try:
+        n = float(val or 0)
+    except (TypeError, ValueError):
+        n = 0.0
+    if n > 0:
+        return _DIGEST_GAIN
+    if n < 0:
+        return _DIGEST_LOSS
+    return _DIGEST_INK
+
+
+def _digest_mono(text, *, size, color, weight="600") -> str:
+    return (
+        f'<span style="font-family:{_DIGEST_MONO};font-size:{size};'
+        f'font-weight:{weight};color:{color};font-variant-numeric:tabular-nums;'
+        f'white-space:nowrap;">{text}</span>'
+    )
+
+
+def _wrap_weekly_html(*, inner_html: str, unsubscribe_url: Optional[str] = None) -> str:
+    """Dark HappyTrader shell used only by the weekly digest."""
+    foot = ""
+    if unsubscribe_url:
+        foot = (
+            f'<tr><td style="padding:16px 20px 20px;border-top:1px solid {_DIGEST_LINE};'
+            f'font-family:{_DIGEST_UI};font-size:12px;line-height:1.5;color:{_DIGEST_FOOT};">'
+            "You're receiving this because you opted into HappyTrader emails. "
+            f'<a href="{unsubscribe_url}" style="color:{_DIGEST_MUTED};'
+            'text-decoration:underline;">Unsubscribe</a>.'
+            "</td></tr>"
+        )
+    return (
+        "<!DOCTYPE html><html><head>"
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="color-scheme" content="dark">'
+        '<meta name="supported-color-schemes" content="dark">'
+        "</head>"
+        f'<body style="margin:0;padding:0;background:{_DIGEST_PAGE};'
+        f'font-family:{_DIGEST_UI};" bgcolor="{_DIGEST_PAGE}">'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        f'bgcolor="{_DIGEST_PAGE}" style="background:{_DIGEST_PAGE};padding:24px 12px;">'
+        '<tr><td align="center">'
+        '<table role="presentation" width="560" cellpadding="0" cellspacing="0" '
+        f'bgcolor="{_DIGEST_CARD}" style="background:{_DIGEST_CARD};'
+        f'border:1px solid {_DIGEST_LINE};border-radius:16px;width:100%;'
+        'max-width:560px;overflow:hidden;">'
+        f'<tr><td style="padding:16px 20px;border-bottom:1px solid {_DIGEST_LINE};">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
+        f'<td style="font-family:{_DIGEST_UI};font-size:20px;font-weight:650;'
+        'letter-spacing:-0.6px;line-height:1;">'
+        '<span style="color:#ffffff;">happy</span>'
+        f'<span style="color:{_DIGEST_BLUE};">trader</span></td>'
+        f'<td align="right" style="font-family:{_DIGEST_UI};font-size:13px;'
+        f'font-weight:600;color:{_DIGEST_MUTED};">Weekly recap</td>'
+        "</tr></table></td></tr>"
+        f'<tr><td style="padding:20px;">{inner_html}</td></tr>'
+        f"{foot}"
+        "</table>"
+        f'<p style="margin:16px 0 0;font-family:{_DIGEST_UI};font-size:11px;'
+        f'color:{_DIGEST_FOOT};">HappyTrader — your trading mirror.</p>'
+        "</td></tr></table></body></html>"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -522,6 +621,162 @@ def send_data_ready_email(
 # ---------------------------------------------------------------------------
 
 
+def _digest_week_heading(summary) -> str:
+    label = str(summary.get("week_label") or "this past week")
+    if label.lower().startswith("week of "):
+        return "Week of " + label[8:]
+    return label[:1].upper() + label[1:] if label else "This past week"
+
+
+def _digest_kind_pill(trades) -> str:
+    kinds = {str(t.get("kind") or "") for t in trades or []}
+    has_opt = "option" in kinds
+    has_stk = "equity" in kinds
+    if has_opt and has_stk:
+        return "Options & stocks"
+    if has_stk:
+        return "Stocks"
+    if has_opt:
+        return "Options"
+    return ""
+
+
+def _digest_count_phrase(n, singular, plural=None) -> str:
+    word = singular if n == 1 else (plural or f"{singular}s")
+    return f"{n} {word}"
+
+
+def _digest_win_loss_phrase(wins, losses) -> str:
+    parts = []
+    if wins:
+        parts.append(_digest_count_phrase(wins, "win"))
+    if losses:
+        parts.append(_digest_count_phrase(losses, "loss", "losses"))
+    return ", ".join(parts)
+
+
+def _digest_week_subtitle(trades, wins, losses) -> str:
+    n = len(trades)
+    kinds = {str(t.get("kind") or "") for t in trades}
+    if kinds == {"option"}:
+        noun = "options trade" if n == 1 else "options trades"
+        head = f"{n} {noun} closed this week"
+    elif kinds == {"equity"}:
+        noun = "stock trade" if n == 1 else "stock trades"
+        head = f"{n} {noun} closed this week"
+    else:
+        head = f"{n} trade{'s' if n != 1 else ''} closed this week"
+    wl = _digest_win_loss_phrase(wins, losses)
+    return f"{head} · {wl}" if wl else head
+
+
+def _digest_sale_pill(trades) -> str:
+    n = len(trades)
+    if all(str(t.get("kind") or "") == "equity" for t in trades):
+        return "1 sale" if n == 1 else f"{n} sales"
+    return "1 close" if n == 1 else f"{n} closes"
+
+
+def _digest_buckets(summary):
+    from app.weekly_digest import split_week_and_earlier_trades
+
+    trades = list(summary.get("trades") or [])
+    week_start = summary.get("week_start")
+    if trades:
+        week_trades, earlier_trades = split_week_and_earlier_trades(trades, week_start)
+        week_pnl = round(sum(float(t["pnl"]) for t in week_trades), 2)
+        earlier_pnl = round(sum(float(t["pnl"]) for t in earlier_trades), 2)
+        week_wins = sum(1 for t in week_trades if float(t["pnl"]) > 0)
+        week_losses = sum(1 for t in week_trades if float(t["pnl"]) < 0)
+        return week_trades, earlier_trades, week_pnl, earlier_pnl, week_wins, week_losses
+    # Incomplete summaries (admin preview mocks) still render one card.
+    closed = summary.get("trades_closed")
+    if closed:
+        fake = [{
+            "symbol": summary.get("worst_symbol") or summary.get("best_symbol") or "",
+            "label": summary.get("worst_label") or summary.get("best_label") or "",
+            "pnl": float(summary.get("total_return") or 0),
+            "kind": "option",
+            "open_date": week_start or "",
+            "close_date": "",
+        }]
+        return (
+            fake,
+            [],
+            float(summary.get("total_return") or 0),
+            0.0,
+            int(summary.get("num_winners") or 0),
+            int(summary.get("num_losers") or 0),
+        )
+    return [], [], 0.0, 0.0, 0, 0
+
+
+def _digest_best_worst_labels(summary, week_trades):
+    if summary.get("week_best_label") or summary.get("week_worst_label"):
+        return summary.get("week_best_label"), summary.get("week_worst_label")
+    if week_trades and summary.get("trades"):
+        from app.weekly_digest import _best_worst
+        best, worst = _best_worst(week_trades)
+        return (
+            None if best is None else best.get("label"),
+            None if worst is None else worst.get("label"),
+        )
+    best = summary.get("best_label")
+    worst = summary.get("worst_label")
+    if not best and summary.get("best_symbol"):
+        best = f"{summary.get('best_symbol')} {_money(summary.get('best_pnl'))}"
+    if not worst and summary.get("worst_symbol"):
+        worst = f"{summary.get('worst_symbol')} {_money(summary.get('worst_pnl'))}"
+    return best, worst
+
+
+def _digest_kv_row(label, value_html, *, last=False) -> str:
+    border = "" if last else f"border-bottom:1px solid {_DIGEST_LINE};"
+    return (
+        f'<tr><td style="padding:10px 0;{border}font-family:{_DIGEST_UI};'
+        f'font-size:13px;color:{_DIGEST_MUTED};vertical-align:top;">{_html(label)}</td>'
+        f'<td align="right" style="padding:10px 0;{border}font-family:{_DIGEST_UI};'
+        f'font-size:13px;font-weight:600;color:{_DIGEST_INK};vertical-align:top;'
+        f'word-break:break-word;">{value_html}</td></tr>'
+    )
+
+
+def _digest_blue_pill(text) -> str:
+    if not text:
+        return ""
+    return (
+        f'<span style="display:inline-block;border:1px solid #3b5490;'
+        f'background:rgba(91,140,255,0.14);color:{_DIGEST_BLUE};'
+        f'border-radius:999px;font-family:{_DIGEST_UI};font-size:11.5px;'
+        f'font-weight:650;padding:3px 8px;white-space:nowrap;">{_html(text)}</span>'
+    )
+
+
+def _verdict_pill(delta) -> tuple:
+    try:
+        n = round(float(delta or 0), 2)
+    except (TypeError, ValueError):
+        n = 0.0
+    money = f"${abs(n):,.2f}"
+    if n > 0:
+        return (
+            _DIGEST_GAIN,
+            f"border:1px solid #2a6b58;background:rgba(40,192,138,0.12);color:{_DIGEST_GAIN};",
+            f"Beat holding by {money}",
+        )
+    if n < 0:
+        return (
+            _DIGEST_AMBER,
+            f"border:1px solid #6e5630;background:rgba(255,180,84,0.12);color:{_DIGEST_AMBER};",
+            f"Gave up {money} vs holding",
+        )
+    return (
+        _DIGEST_BLUE,
+        f"border:1px solid #3b5490;background:rgba(91,140,255,0.14);color:{_DIGEST_MUTED};",
+        "Even with holding",
+    )
+
+
 def build_weekly_summary_email(
     *,
     username: str,
@@ -532,91 +787,339 @@ def build_weekly_summary_email(
     """Subject, plain body, and HTML for the weekly recap. Does not send.
 
     ``summary`` keys (all optional; missing → omitted from the email):
-      week_label, total_return (realized closed trades; dividends are
-      not included), dividends, trades_closed, num_winners, num_losers,
-      best_label / worst_label (grouped trade, dollar included).
+      week_label, week_start, total_return (realized closed trades;
+      dividends are not included), dividends, trades_closed,
+      num_winners, num_losers, trades (grouped closed trades with
+      open_date / kind / pnl), verdicts.
     """
+    from app.weekly_digest import digest_short_date
+
     week = summary.get("week_label") or "this past week"
     subject = f"Your HappyTrader week: {week}"
-
-    def _trade_text(label_key, symbol_key, pnl_key):
-        label = summary.get(label_key)
-        if label:
-            return label
-        symbol = summary.get(symbol_key)
-        if not symbol:
-            return None
-        return f"{symbol} {_money(summary.get(pnl_key))}"
-
-    best_text = _trade_text("best_label", "best_symbol", "best_pnl")
-    worst_text = _trade_text("worst_label", "worst_symbol", "worst_pnl")
-
-    lines = [f"Hi {username},", "", f"Here's how your week went ({week}):", ""]
-    lines.append(f"  Net return:   {_money(summary.get('total_return'))}")
-    if summary.get("dividends"):
-        lines.append(f"  Dividends:    {_money(summary.get('dividends'))}")
-    if summary.get("trades_closed") is not None:
-        wl = ""
-        if summary.get("num_winners") is not None and summary.get("num_losers") is not None:
-            wl = f" ({summary.get('num_winners')}W / {summary.get('num_losers')}L)"
-        lines.append(f"  Trades closed: {summary.get('trades_closed')}{wl}")
-    if best_text:
-        lines.append(f"  Best trade:   {best_text}")
-    if worst_text:
-        lines.append(f"  Worst trade:  {worst_text}")
+    week_heading = _digest_week_heading(summary)
+    week_trades, earlier_trades, week_pnl, earlier_pnl, week_wins, week_losses = (
+        _digest_buckets(summary)
+    )
+    try:
+        dividends = round(float(summary.get("dividends") or 0), 2)
+    except (TypeError, ValueError):
+        dividends = 0.0
+    show_week = bool(week_trades)
+    show_earlier = bool(earlier_trades)
+    show_combined = show_week and show_earlier
+    combined = round(week_pnl + earlier_pnl, 2) if (show_week or show_earlier) else round(
+        float(summary.get("total_return") or 0), 2
+    )
+    best_text, worst_text = _digest_best_worst_labels(summary, week_trades)
+    week_start = summary.get("week_start")
+    earlier_sorted = sorted(
+        earlier_trades, key=lambda t: abs(float(t.get("pnl") or 0)), reverse=True,
+    )
+    earlier_shown = earlier_sorted[:5]
+    earlier_more = max(0, len(earlier_sorted) - 5)
     verdicts = list(summary.get("verdicts") or [])
+
+    lines = [
+        f"Hi {username},",
+        "",
+        week_heading,
+        "Your week in review",
+        "Here's how your week went.",
+        "",
+    ]
+    if show_week:
+        pill = _digest_kind_pill(week_trades)
+        lines.append(f"This week's trading{f' ({pill})' if pill else ''}")
+        lines.append(f"  {_digest_signed_money(week_pnl)}")
+        lines.append(f"  {_digest_week_subtitle(week_trades, week_wins, week_losses)}")
+        if best_text:
+            lines.append(f"  Best trade:   {best_text}")
+        if worst_text:
+            lines.append(f"  Worst trade:  {worst_text}")
+        if dividends:
+            lines.append(f"  Dividends:    {_digest_signed_money(dividends)}")
+        lines.append("")
+    if show_earlier:
+        lines.append(
+            f"Long-term positions closed ({_digest_sale_pill(earlier_trades)})"
+        )
+        if len(earlier_trades) == 1:
+            sale = earlier_trades[0]
+            opened = digest_short_date(sale.get("open_date"), week_start)
+            sold = digest_short_date(sale.get("close_date"), week_start)
+            lines.append(
+                f"  {sale.get('symbol')}  {_digest_signed_money(sale.get('pnl'))}"
+            )
+            note = "lifetime realized P&L since open, not just this week's move."
+            if opened and sold:
+                lines.append(f"  Opened {opened} · sold {sold} · {note}")
+            else:
+                lines.append(f"  {note[0].upper() + note[1:]}")
+        else:
+            for sale in earlier_shown:
+                opened = digest_short_date(sale.get("open_date"), week_start)
+                opened_bit = f"  Opened {opened}" if opened else ""
+                lines.append(
+                    f"  {sale.get('symbol')}{opened_bit}  "
+                    f"{_digest_signed_money(sale.get('pnl'))}"
+                )
+            if earlier_more:
+                lines.append(f"  + {earlier_more} more")
+            lines.append(
+                f"  Subtotal: {_digest_signed_money(earlier_pnl)}"
+            )
+            lines.append(
+                "  Lifetime realized P&L since open, not just this week's move."
+            )
+        if dividends and not show_week:
+            lines.append(f"  Dividends:    {_digest_signed_money(dividends)}")
+        lines.append("")
+    if show_combined:
+        wins = int(summary.get("num_winners") or 0)
+        losses = int(summary.get("num_losers") or 0)
+        closed = int(summary.get("trades_closed") or (len(week_trades) + len(earlier_trades)))
+        week_kinds = {str(t.get("kind") or "") for t in week_trades}
+        earlier_kinds = {str(t.get("kind") or "") for t in earlier_trades}
+        if week_kinds == {"option"} and earlier_kinds == {"equity"}:
+            combo_sub = "Options + long-term stock sales"
+        else:
+            combo_sub = f"{closed} trades closed ({wins}W / {losses}L)"
+        lines.append("Combined realized P&L (closed)")
+        lines.append(f"  {combo_sub}")
+        lines.append(f"  {_digest_signed_money(combined)}")
+        lines.append("")
+    if dividends and not show_week and not show_earlier:
+        lines.append(f"Dividends: {_digest_signed_money(dividends)}")
+        lines.append("")
     if verdicts:
-        lines += ["", "Verdicts that landed this week (early closes graded "
-                      "against the expiry outcome):"]
+        lines += [
+            "Verdicts that landed this week",
+            "Early closes, graded against the expiry outcome.",
+        ]
         for v in verdicts[:5]:
-            lines.append(f"  • {v.get('symbol')}: {v.get('sentence')}")
-    lines += ["", f"See the full breakdown: {dashboard_url}", "", "— HappyTrader", ""]
+            _tone, _style, pill = _verdict_pill(v.get("delta"))
+            lines.append(f"  • {v.get('symbol')}: {v.get('sentence')} [{pill}]")
+        lines.append("")
+    lines += [f"See the full breakdown: {dashboard_url}", "", "— HappyTrader", ""]
     body = "\n".join(lines)
 
-    rows = [
-        ("Net return", _money(summary.get("total_return"))),
-    ]
-    if summary.get("dividends"):
-        rows.append(("Dividends", _money(summary.get("dividends"))))
-    if summary.get("trades_closed") is not None:
-        wl = ""
-        if summary.get("num_winners") is not None and summary.get("num_losers") is not None:
-            wl = f" ({summary.get('num_winners')}W / {summary.get('num_losers')}L)"
-        rows.append(("Trades closed", f"{summary.get('trades_closed')}{wl}"))
-    if best_text:
-        rows.append(("Best trade", best_text))
-    if worst_text:
-        rows.append(("Worst trade", worst_text))
-    rows_html = "".join(
-        f'<tr><td style="padding:6px 0;color:#9aa0a6;font-size:14px;">{_html(label)}</td>'
-        f'<td style="padding:6px 0;color:#1a1a2e;font-size:14px;font-weight:600;text-align:right;">{_html(val)}</td></tr>'
-        for label, val in rows
+    intro = (
+        f'<p style="margin:0 0 4px;font-family:{_DIGEST_UI};font-size:13px;'
+        f'color:{_DIGEST_MUTED};">{_html(week_heading)}</p>'
+        f'<p style="margin:0 0 8px;font-family:{_DIGEST_UI};font-size:22px;'
+        f'font-weight:650;color:{_DIGEST_INK};">Your week in review</p>'
+        f'<p style="margin:0 0 16px;font-family:{_DIGEST_UI};font-size:15px;'
+        f'color:{_DIGEST_MUTED};">Hi {_html(username)}, here\'s how your week went.</p>'
     )
+
+    cards = []
+    if show_week:
+        kv = []
+        rows_spec = []
+        if best_text:
+            rows_spec.append(("Best trade", _html(best_text)))
+        if worst_text:
+            rows_spec.append(("Worst trade", _html(worst_text)))
+        if dividends:
+            rows_spec.append((
+                "Dividends",
+                _digest_mono(_html(_digest_signed_money(dividends)), size="13px", color=_DIGEST_GAIN),
+            ))
+        for i, (lab, val) in enumerate(rows_spec):
+            kv.append(_digest_kv_row(lab, val, last=(i == len(rows_spec) - 1)))
+        kv_html = (
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            f'style="margin-top:12px;">{"".join(kv)}</table>'
+            if kv else ""
+        )
+        cards.append(
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            f'bgcolor="{_DIGEST_TILE}" style="background:{_DIGEST_TILE};'
+            f'border:1px solid {_DIGEST_LINE};border-radius:12px;margin:0 0 12px;">'
+            f'<tr><td style="padding:16px;">'
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
+            f'<td style="font-family:{_DIGEST_UI};font-size:14px;font-weight:650;'
+            f'color:{_DIGEST_INK};">This week\'s trading</td>'
+            f'<td align="right">{_digest_blue_pill(_digest_kind_pill(week_trades))}</td>'
+            f'</tr></table>'
+            f'<p style="margin:12px 0 4px;">'
+            f'{_digest_mono(_html(_digest_signed_money(week_pnl)), size="36px", color=_digest_pnl_color(week_pnl), weight="650")}'
+            f'</p>'
+            f'<p style="margin:0;font-family:{_DIGEST_UI};font-size:13px;color:{_DIGEST_MUTED};">'
+            f'{_html(_digest_week_subtitle(week_trades, week_wins, week_losses))}</p>'
+            f'{kv_html}'
+            f'</td></tr></table>'
+        )
+
+    if show_earlier:
+        sale_rows = []
+        if len(earlier_trades) == 1:
+            sale = earlier_trades[0]
+            opened = digest_short_date(sale.get("open_date"), week_start)
+            sold = digest_short_date(sale.get("close_date"), week_start)
+            sale_rows.append(
+                f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">'
+                f'<tr><td style="font-family:{_DIGEST_UI};font-size:15px;color:{_DIGEST_INK};">'
+                f'{_html(sale.get("symbol"))}</td>'
+                f'<td align="right">{_digest_mono(_html(_digest_signed_money(sale.get("pnl"))), size="20px", color=_digest_pnl_color(sale.get("pnl")))}</td>'
+                f'</tr></table>'
+            )
+            bits = []
+            if opened:
+                bits.append(
+                    f'<span style="white-space:nowrap;">Opened {_html(opened)}</span>'
+                )
+            if sold:
+                bits.append(
+                    f'<span style="white-space:nowrap;">sold {_html(sold)}</span>'
+                )
+            bits.append(
+                "lifetime realized P&amp;L since open, not just this week's move."
+            )
+            sale_rows.append(
+                f'<p style="margin:8px 0 0;font-family:{_DIGEST_UI};font-size:12.5px;'
+                f'line-height:1.5;color:{_DIGEST_MUTED};">{" · ".join(bits)}</p>'
+            )
+        else:
+            for i, sale in enumerate(earlier_shown):
+                opened = digest_short_date(sale.get("open_date"), week_start)
+                border = "" if i == len(earlier_shown) - 1 and not earlier_more else (
+                    f"border-bottom:1px solid {_DIGEST_LINE};"
+                )
+                left = _html(sale.get("symbol"))
+                if opened:
+                    left += (
+                        f'<div style="font-size:12px;color:{_DIGEST_MUTED};">'
+                        f'<span style="white-space:nowrap;">Opened {_html(opened)}</span></div>'
+                    )
+                sale_rows.append(
+                    f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">'
+                    f'<tr><td style="padding:8px 0;{border}font-family:{_DIGEST_UI};'
+                    f'font-size:14px;color:{_DIGEST_INK};">{left}</td>'
+                    f'<td align="right" style="padding:8px 0;{border}">'
+                    f'{_digest_mono(_html(_digest_signed_money(sale.get("pnl"))), size="14px", color=_digest_pnl_color(sale.get("pnl")))}'
+                    f'</td></tr></table>'
+                )
+            if earlier_more:
+                sale_rows.append(
+                    f'<p style="margin:8px 0 0;font-family:{_DIGEST_UI};font-size:12.5px;'
+                    f'color:{_DIGEST_MUTED};">+ {earlier_more} more</p>'
+                )
+            sale_rows.append(
+                f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                f'style="margin-top:8px;border-top:1px solid {_DIGEST_LINE};">'
+                f'<tr><td style="padding:10px 0 0;font-family:{_DIGEST_UI};font-size:13px;'
+                f'color:{_DIGEST_MUTED};">Subtotal</td>'
+                f'<td align="right" style="padding:10px 0 0;">'
+                f'{_digest_mono(_html(_digest_signed_money(earlier_pnl)), size="14px", color=_digest_pnl_color(earlier_pnl))}'
+                f'</td></tr></table>'
+            )
+            sale_rows.append(
+                f'<p style="margin:8px 0 0;font-family:{_DIGEST_UI};font-size:12.5px;'
+                f'line-height:1.5;color:{_DIGEST_MUTED};">'
+                "Lifetime realized P&amp;L since open, not just this week's move.</p>"
+            )
+        if dividends and not show_week:
+            sale_rows.append(
+                f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                f'style="margin-top:8px;border-top:1px solid {_DIGEST_LINE};">'
+                f'<tr><td style="padding:10px 0 0;font-family:{_DIGEST_UI};font-size:13px;'
+                f'color:{_DIGEST_MUTED};">Dividends</td>'
+                f'<td align="right" style="padding:10px 0 0;">'
+                f'{_digest_mono(_html(_digest_signed_money(dividends)), size="13px", color=_DIGEST_GAIN)}'
+                f'</td></tr></table>'
+            )
+        cards.append(
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            f'bgcolor="{_DIGEST_CARD}" style="background:{_DIGEST_CARD};'
+            f'border:1px solid {_DIGEST_LINE};border-radius:12px;margin:0 0 12px;">'
+            f'<tr><td style="padding:16px;">'
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
+            f'<td style="font-family:{_DIGEST_UI};font-size:14px;font-weight:650;'
+            f'color:{_DIGEST_INK};">Long-term positions closed</td>'
+            f'<td align="right">{_digest_blue_pill(_digest_sale_pill(earlier_trades))}</td>'
+            f'</tr></table>'
+            f'<div style="margin-top:12px;">{"".join(sale_rows)}</div>'
+            f'</td></tr></table>'
+        )
+
+    if show_combined:
+        wins = int(summary.get("num_winners") or 0)
+        losses = int(summary.get("num_losers") or 0)
+        closed = int(summary.get("trades_closed") or (len(week_trades) + len(earlier_trades)))
+        week_kinds = {str(t.get("kind") or "") for t in week_trades}
+        earlier_kinds = {str(t.get("kind") or "") for t in earlier_trades}
+        if week_kinds == {"option"} and earlier_kinds == {"equity"}:
+            combo_sub = "Options + long-term stock sales"
+        else:
+            combo_sub = f"{closed} trades closed ({wins}W / {losses}L)"
+        cards.append(
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            f'bgcolor="{_DIGEST_TILE}" style="background:{_DIGEST_TILE};'
+            f'border:1px solid {_DIGEST_LINE};border-radius:12px;margin:0 0 12px;">'
+            f'<tr><td style="padding:14px 16px;">'
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
+            f'<td style="vertical-align:middle;">'
+            f'<div style="font-family:{_DIGEST_UI};font-size:14px;font-weight:700;'
+            f'color:{_DIGEST_INK};">Combined realized P&amp;L (closed)</div>'
+            f'<div style="font-family:{_DIGEST_UI};font-size:12.5px;color:{_DIGEST_MUTED};'
+            f'margin-top:2px;">{_html(combo_sub)}</div></td>'
+            f'<td align="right" style="vertical-align:middle;">'
+            f'{_digest_mono(_html(_digest_signed_money(combined)), size="18px", color=_digest_pnl_color(combined))}'
+            f'</td></tr></table></td></tr></table>'
+        )
+
+    if dividends and not show_week and not show_earlier:
+        cards.append(
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+            f'bgcolor="{_DIGEST_TILE}" style="background:{_DIGEST_TILE};'
+            f'border:1px solid {_DIGEST_LINE};border-radius:12px;margin:0 0 12px;">'
+            f'<tr><td style="padding:14px 16px;">'
+            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
+            f'<td style="font-family:{_DIGEST_UI};font-size:14px;color:{_DIGEST_MUTED};">Dividends</td>'
+            f'<td align="right">{_digest_mono(_html(_digest_signed_money(dividends)), size="18px", color=_DIGEST_GAIN)}</td>'
+            f'</tr></table></td></tr></table>'
+        )
+
     verdicts_html = ""
     if verdicts:
-        items = "".join(
-            f'<li style="margin:4px 0;color:#3c4043;font-size:14px;">'
-            f'<strong>{_html(v.get("symbol"))}</strong>: {_html(v.get("sentence"))}</li>'
-            for v in verdicts[:5]
-        )
+        cards_html = []
+        for v in verdicts[:5]:
+            tone, pill_style, pill = _verdict_pill(v.get("delta"))
+            cards_html.append(
+                f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+                f'bgcolor="{_DIGEST_TILE}" style="background:{_DIGEST_TILE};'
+                f'border:1px solid {_DIGEST_LINE};border-left:3px solid {tone};'
+                f'border-radius:10px;margin:0 0 8px;">'
+                f'<tr><td style="padding:12px 12px 10px;">'
+                f'<p style="margin:0 0 8px;font-family:{_DIGEST_UI};font-size:13.5px;'
+                f'line-height:1.5;color:{_DIGEST_INK};word-break:break-word;">'
+                f'<strong>{_html(v.get("symbol"))}</strong>: {_html(v.get("sentence"))}</p>'
+                f'<p style="margin:0;text-align:right;">'
+                f'<span style="display:inline-block;{pill_style}border-radius:999px;'
+                f'font-family:{_DIGEST_UI};font-size:11.5px;font-weight:650;'
+                f'padding:3px 8px;">{_html(pill)}</span></p>'
+                f'</td></tr></table>'
+            )
         verdicts_html = (
-            '<p style="color:#1a1a2e;font-size:14px;font-weight:600;margin:16px 0 4px;">'
-            'Verdicts that landed this week</p>'
-            '<p style="color:#9aa0a6;font-size:12px;margin:0 0 8px;">'
-            'Early closes graded against what the contract did at expiry.</p>'
-            f'<ul style="margin:0 0 12px;padding-left:18px;">{items}</ul>'
+            f'<p style="margin:8px 0 4px;font-family:{_DIGEST_UI};font-size:15px;'
+            f'font-weight:650;color:{_DIGEST_INK};">Verdicts that landed this week</p>'
+            f'<p style="margin:0 0 10px;font-family:{_DIGEST_UI};font-size:12.5px;'
+            f'color:{_DIGEST_MUTED};">Early closes, graded against the expiry outcome.</p>'
+            f'{"".join(cards_html)}'
         )
-    html_body = _wrap_html(
-        title=f"Your week: {_html(week)}",
-        inner_html=(
-            f'<p style="color:#3c4043;font-size:15px;">Hi {_html(username)}, here\'s how your week went.</p>'
-            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
-            f'style="margin:8px 0 20px;">{rows_html}</table>'
-            f'{verdicts_html}'
-            f'<p style="margin:8px 0 0;"><a href="{_html(dashboard_url)}" '
-            f'style="background:{_ACCENT};color:#fff;text-decoration:none;padding:12px 22px;'
-            'border-radius:8px;font-weight:600;display:inline-block;">See the full breakdown</a></p>'
-        ),
+
+    cta = (
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        f'style="margin:16px 0 0;"><tr><td align="center" bgcolor="{_DIGEST_BLUE}" '
+        f'style="background:{_DIGEST_BLUE};border-radius:10px;">'
+        f'<a href="{_html(dashboard_url)}" style="display:block;padding:12px 16px;'
+        f'font-family:{_DIGEST_UI};font-size:15px;font-weight:700;color:{_DIGEST_PAGE};'
+        f'text-decoration:none;">See the full breakdown</a>'
+        f'</td></tr></table>'
+    )
+    html_body = _wrap_weekly_html(
+        inner_html=intro + "".join(cards) + verdicts_html + cta,
         unsubscribe_url=_html(unsubscribe_url),
     )
     return subject, body, html_body
