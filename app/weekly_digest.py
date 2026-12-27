@@ -370,6 +370,54 @@ def digest_trade_display_label(trade, week_start) -> str:
     return label
 
 
+def digest_short_date(value, week_start=None) -> str:
+    """``May 11`` or ``Nov 3, 2025`` when the year is not the week's year."""
+    day = _as_date(value)
+    if day is None:
+        return ""
+    stamp = f"{day:%b} {day.day}"
+    start = _as_date(week_start)
+    if start is not None and day.year != start.year:
+        stamp = f"{stamp}, {day.year}"
+    elif start is None and day.year != date.today().year:
+        stamp = f"{stamp}, {day.year}"
+    return stamp
+
+
+def opened_before_week(trade, week_start) -> bool:
+    opened = _as_date((trade or {}).get("open_date"))
+    start = _as_date(week_start)
+    return opened is not None and start is not None and opened < start
+
+
+def split_week_and_earlier_trades(trades, week_start):
+    """This week's opens vs positions opened before Monday."""
+    week, earlier = [], []
+    for trade in trades or []:
+        if opened_before_week(trade, week_start):
+            earlier.append(trade)
+        else:
+            week.append(trade)
+    return week, earlier
+
+
+def _best_worst(rows):
+    best = max(rows, key=lambda t: float(t["pnl"])) if rows else None
+    worst = min(rows, key=lambda t: float(t["pnl"])) if rows else None
+    if best is not None and worst is not None and best is worst:
+        if float(best["pnl"]) >= 0:
+            worst = None
+        else:
+            best = None
+    elif (
+        best is not None and worst is not None
+        and abs(float(best["pnl"]) - float(worst["pnl"])) < 0.005
+        and len(rows) > 1
+    ):
+        worst = None
+    return best, worst
+
+
 def summarize_closed_trades(trades, *, dividends=0.0, week_start=None):
     """Headline numbers for the weekly email.
 
@@ -381,6 +429,8 @@ def summarize_closed_trades(trades, *, dividends=0.0, week_start=None):
     labels a mover (``SPXW 10× 7730/7735C spread +$975.56``). A trade
     opened before ``week_start`` adds ``(opened May 11)`` so a
     multi-month stock sale is not read as a same-week result.
+    ``week_trades`` opened on or after Monday; ``earlier_trades``
+    opened before the week and report lifetime realized P&L.
     ``show_kind_split`` is true when both options and stock sales
     closed. ``stock_lifetime_note`` is true when any stock sale was
     opened before the week.
@@ -394,20 +444,7 @@ def summarize_closed_trades(trades, *, dividends=0.0, week_start=None):
     except (TypeError, ValueError):
         div = 0.0
 
-    best = max(rows, key=lambda t: float(t["pnl"])) if rows else None
-    worst = min(rows, key=lambda t: float(t["pnl"])) if rows else None
-    if best is not None and worst is not None and best is worst:
-        if float(best["pnl"]) >= 0:
-            worst = None
-        else:
-            best = None
-    elif (
-        best is not None and worst is not None
-        and abs(float(best["pnl"]) - float(worst["pnl"])) < 0.005
-        and len(rows) > 1
-    ):
-        # Every trade tied. Still name one best; don't repeat it as worst.
-        worst = None
+    best, worst = _best_worst(rows)
 
     start = _as_date(week_start)
     week_label = f"week of {start:%b %d}" if start else "this past week"
@@ -418,6 +455,10 @@ def summarize_closed_trades(trades, *, dividends=0.0, week_start=None):
     stock_lifetime_note = any(
         opened_before_week_note(t.get("open_date"), start) for t in stock_rows
     )
+    week_trades, earlier_trades = split_week_and_earlier_trades(rows, start)
+    week_best, week_worst = _best_worst(week_trades)
+    week_pnl = round(sum(float(t["pnl"]) for t in week_trades), 2)
+    earlier_pnl = round(sum(float(t["pnl"]) for t in earlier_trades), 2)
     return {
         "week_start": start.isoformat() if start else "",
         "week_label": week_label,
@@ -435,6 +476,14 @@ def summarize_closed_trades(trades, *, dividends=0.0, week_start=None):
         "stock_pnl": stock_pnl,
         "show_kind_split": bool(option_rows) and bool(stock_rows),
         "stock_lifetime_note": stock_lifetime_note,
+        "week_trades": week_trades,
+        "earlier_trades": earlier_trades,
+        "week_pnl": week_pnl,
+        "earlier_pnl": earlier_pnl,
+        "week_winners": sum(1 for t in week_trades if float(t["pnl"]) > 0),
+        "week_losers": sum(1 for t in week_trades if float(t["pnl"]) < 0),
+        "week_best_label": None if week_best is None else week_best["label"],
+        "week_worst_label": None if week_worst is None else week_worst["label"],
         "best_symbol": (best or {}).get("symbol"),
         "best_pnl": None if best is None else float(best["pnl"]),
         "best_label": None if best is None else digest_trade_display_label(best, start),
