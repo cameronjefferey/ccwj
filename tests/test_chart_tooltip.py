@@ -11,13 +11,16 @@ from pathlib import Path
 
 import pandas as pd
 
+from app.chart_links import classify_chart_book, parse_chart_focus, series_change
 from app.chart_tooltip import (
     clip_tips,
+    format_day_change,
     format_running_number,
     format_running_total,
     format_tip_amount,
     format_tip_date,
 )
+from app.position_story import _normalize_fills
 from app.position_story import build_position_story
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,6 +63,339 @@ def test_tip_amount_is_signed_whole_dollars():
     assert format_tip_amount(0.4) is None
     assert format_tip_amount(0) is None
     assert format_tip_amount(None) is None
+
+
+def test_day_change_keeps_a_flat_day():
+    assert format_day_change(120) == "+$120"
+    assert format_day_change(-40.4) == "−$40"
+    assert format_day_change(0) == "$0"
+    assert format_day_change(None) is None
+
+
+def test_series_change_is_the_running_total_delta():
+    dates = ["2026-05-01", "2026-05-02", "2026-05-03"]
+    totals = [100, 100, 80]
+    assert series_change(dates, totals, "2026-05-01") == 100
+    assert series_change(dates, totals, "2026-05-02") == 0
+    assert series_change(dates, totals, "2026-05-03") == -20
+    assert series_change(dates, totals, "2026-05-04") is None
+
+
+def _book(rows):
+    return classify_chart_book(_normalize_fills(_trades(rows)))
+
+
+def test_same_day_expiry_is_a_day_not_a_trade():
+    book = _book([
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260501C00480000", 1, 1.2, 120.0),
+        (date(2026, 5, 1), "option_expired", "Call",
+         "QQQ260501C00480000", 1, 0, 0.0),
+    ])
+    day = book.by_date["2026-05-01"]
+    assert day["day"] is True
+    assert day["trades"] == []
+
+
+def test_multi_day_option_is_one_trade_on_each_fill_date():
+    book = _book([
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260515C00480000", 1, 2.0, 200.0),
+        (date(2026, 5, 8), "option_buy_to_close", "Call",
+         "QQQ260515C00480000", 1, 0.4, -40.0),
+    ])
+    assert book.by_date["2026-05-01"]["day"] is False
+    assert book.by_date["2026-05-08"]["day"] is False
+    first = book.by_date["2026-05-01"]["trades"][0]
+    second = book.by_date["2026-05-08"]["trades"][0]
+    assert first["id"] == second["id"]
+    assert first["id"] == _book([
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260515C00480000", 1, 2.0, 200.0),
+        (date(2026, 5, 8), "option_buy_to_close", "Call",
+         "QQQ260515C00480000", 1, 0.4, -40.0),
+    ]).by_date["2026-05-01"]["trades"][0]["id"]
+    assert "480 call" in first["label"]
+    assert "May 1–May 8" in first["label"]
+    stored = book.get(first["id"])
+    assert round(sum(f["amount"] for f in stored["fills"]), 2) == 160.0
+
+
+def test_a_date_can_carry_a_day_trade_and_a_longer_trade():
+    book = _book([
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260515C00480000", 1, 2.0, 200.0),
+        (date(2026, 5, 8), "option_buy_to_close", "Call",
+         "QQQ260515C00480000", 1, 0.4, -40.0),
+        (date(2026, 5, 8), "option_sell_to_open", "Put",
+         "QQQ260508P00470000", 1, 1.0, 100.0),
+        (date(2026, 5, 8), "option_expired", "Put",
+         "QQQ260508P00470000", 1, 0, 0.0),
+    ])
+    may8 = book.by_date["2026-05-08"]
+    assert may8["day"] is True
+    assert len(may8["trades"]) == 1
+    assert "480 call" in may8["trades"][0]["label"]
+
+
+def test_same_day_option_with_a_later_expiry_is_a_day_trade():
+    book = _book([
+        (date(2026, 5, 1), "option_buy_to_open", "Call",
+         "QQQ260515C00480000", 1, 2.0, -200.0),
+        (date(2026, 5, 1), "option_sell_to_close", "Call",
+         "QQQ260515C00480000", 1, 3.0, 300.0),
+    ])
+    assert book.by_date["2026-05-01"]["day"] is True
+    assert book.by_date["2026-05-01"]["trades"] == []
+
+
+def test_sale_with_no_lot_does_not_swallow_a_later_buy():
+    book = _book([
+        (date(2024, 6, 1), "equity_sell", "Equity", "QQQ", 10, 20.0, 200.0),
+        (date(2026, 3, 1), "equity_buy", "Equity", "QQQ", 8, 30.0, -240.0),
+    ])
+    june = book.by_date["2024-06-01"]
+    assert june["trades"] == []
+    assert june["day"] is True
+    later = book.by_date["2026-03-01"]["trades"]
+    assert len(later) == 1
+    assert later[0]["open"] == "2026-03-01"
+    assert "2024" not in later[0]["label"]
+    assert all(f["date"].year == 2026 for f in book.get(later[0]["id"])["fills"])
+
+
+def test_a_split_keeps_the_later_sale_on_the_same_lot():
+    """101 shares, 3-for-1, then a 300-share sale is still the same lot."""
+    book = classify_chart_book(
+        _normalize_fills(_trades([
+            (date(2026, 1, 1), "equity_buy", "Equity", "QQQ", 101, 10.0, -1010.0),
+            (date(2026, 3, 1), "equity_sell", "Equity", "QQQ", 300, 12.0, 3600.0),
+            (date(2026, 4, 1), "equity_sell", "Equity", "QQQ", 3, 12.0, 36.0),
+        ])),
+        splits=[(date(2026, 2, 1), 3.0)],
+    )
+    opened = book.by_date["2026-01-01"]["trades"]
+    assert len(opened) == 1
+    trade = book.get(opened[0]["id"])
+    assert trade["close_date"] == date(2026, 4, 1)
+    assert [f["date"] for f in trade["fills"]] == [
+        date(2026, 1, 1), date(2026, 3, 1), date(2026, 4, 1),
+    ]
+    assert sum(f["amount"] for f in trade["fills"]) == -1010.0 + 3600.0 + 36.0
+    assert book.by_date["2026-03-01"]["trades"][0]["id"] == opened[0]["id"]
+    assert book.by_date["2026-04-01"]["day"] is False
+
+
+def test_split_rounding_leftover_closes_when_nothing_is_held():
+    """101.261666 × 3 = 303.785. A 303-share sale leaves ~0.785."""
+    fills = _normalize_fills(_trades([
+        (date(2026, 7, 26), "equity_buy", "Equity", "SCHD", 101.261666, 20.0, -2025.23),
+        (date(2026, 9, 1), "equity_sell", "Equity", "SCHD", 303, 25.0, 7575.0),
+    ]))
+    closed = classify_chart_book(
+        fills, splits=[(date(2026, 8, 1), 3.0)], held={"Schwab": 0},
+    )
+    trade = closed.get(closed.by_date["2026-07-26"]["trades"][0]["id"])
+    assert trade["close_date"] == date(2026, 9, 1)
+    assert "open" not in trade["label"]
+    assert sum(f["amount"] for f in trade["fills"]) == -2025.23 + 7575.0
+    still = classify_chart_book(
+        fills, splits=[(date(2026, 8, 1), 3.0)], held={"Schwab": 0.785},
+    )
+    open_trade = still.get(still.by_date["2026-07-26"]["trades"][0]["id"])
+    assert open_trade["close_date"] is None
+    assert "open" in open_trade["label"]
+    missing = classify_chart_book(
+        fills, splits=[(date(2026, 8, 1), 3.0)], held=None,
+    )
+    assert missing.get(missing.by_date["2026-07-26"]["trades"][0]["id"])["close_date"] is None
+
+
+def test_a_leftover_of_one_share_or_more_stays_open():
+    """Two shares is under one percent of a 200-share lot, and still open."""
+    book = classify_chart_book(
+        _normalize_fills(_trades([
+            (date(2026, 1, 1), "equity_buy", "Equity", "QQQ", 200, 10.0, -2000.0),
+            (date(2026, 2, 1), "equity_sell", "Equity", "QQQ", 198, 12.0, 2376.0),
+        ])),
+        held={"Schwab": 0},
+    )
+    trade = book.get(book.by_date["2026-01-01"]["trades"][0]["id"])
+    assert trade["close_date"] is None
+    assert "open" in trade["label"]
+
+
+def test_a_large_same_day_sell_does_not_drop_the_smaller_one():
+    book = _book([
+        (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 100, 10.0, -1000.0),
+        (date(2026, 5, 8), "equity_sell", "Equity", "QQQ", 120, 12.0, 1440.0),
+        (date(2026, 5, 8), "equity_sell", "Equity", "QQQ", 30, 12.0, 360.0),
+    ])
+    trade = book.get(book.by_date["2026-05-01"]["trades"][0]["id"])
+    assert trade["close_date"] == date(2026, 5, 8)
+    assert sorted(
+        f["quantity"] for f in trade["fills"] if f["action"] == "equity_sell"
+    ) == [30.0, 120.0]
+    assert sum(f["amount"] for f in trade["fills"]) == -1000.0 + 1440.0 + 360.0
+
+
+def test_sell_order_does_not_attach_an_earlier_sale_to_a_later_buy():
+    book = _book([
+        (date(2026, 5, 8), "equity_sell", "Equity", "QQQ", 50, 12.0, 600.0),
+        (date(2026, 5, 8), "equity_buy", "Equity", "QQQ", 10, 10.0, -100.0),
+    ])
+    assert book.by_date["2026-05-08"]["day"] is True
+    trades = book.by_date["2026-05-08"]["trades"]
+    assert len(trades) == 1
+    fills = book.get(trades[0]["id"])["fills"]
+    assert [f["action"] for f in fills] == ["equity_buy"]
+
+
+def test_a_drip_lot_does_not_absorb_a_much_larger_sale():
+    book = _book([
+        (date(2026, 3, 1), "dividend_reinvest", "Equity", "IHI", 1.2, 50.0, -60.0),
+        (date(2026, 4, 1), "dividend_reinvest", "Equity", "IHI", 2.2, 50.0, -110.0),
+        (date(2026, 5, 1), "equity_sell", "Equity", "IHI", 343.8, 60.0, 20628.0),
+    ])
+    assert book.trades == {}
+    assert book.by_date["2026-05-01"]["day"] is True
+    assert book.by_date["2026-05-01"]["trades"] == []
+
+
+def test_selling_the_reinvested_shares_is_still_a_trade():
+    book = _book([
+        (date(2026, 3, 1), "dividend_reinvest", "Equity", "QQQ", 3.4, 50.0, -170.0),
+        (date(2026, 5, 1), "equity_sell", "Equity", "QQQ", 3.5, 55.0, 192.5),
+    ])
+    shown = book.by_date["2026-05-01"]["trades"]
+    assert len(shown) == 1
+    assert book.get(shown[0]["id"])["close_date"] == date(2026, 5, 1)
+
+
+def test_reinvestment_only_is_not_a_trade_button():
+    book = _book([
+        (date(2026, 5, 1), "dividend_reinvest", "Equity", "QQQ", 2, 11.0, -22.0),
+        (date(2026, 6, 1), "dividend_reinvest", "Equity", "QQQ", 1, 12.0, -12.0),
+    ])
+    assert book.trades == {}
+    assert book.by_date == {}
+
+
+def test_reinvested_shares_stay_on_the_open_lot():
+    book = _book([
+        (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 100, 10.0, -1000.0),
+        (date(2026, 6, 1), "dividend_reinvest", "Equity", "QQQ", 2, 11.0, -22.0),
+        (date(2026, 7, 1), "equity_sell", "Equity", "QQQ", 102, 12.0, 1224.0),
+    ])
+    ids = {
+        book.by_date[day]["trades"][0]["id"]
+        for day in ("2026-05-01", "2026-06-01", "2026-07-01")
+    }
+    assert ids == {book.by_date["2026-05-01"]["trades"][0]["id"]}
+    assert "May 1–Jul 1" in book.by_date["2026-05-01"]["trades"][0]["label"]
+
+
+def test_only_an_explicit_short_opens_a_short():
+    book = _book([
+        (date(2026, 5, 1), "equity_sell_short", "Equity", "QQQ", 10, 10.0, 100.0),
+        (date(2026, 5, 8), "equity_buy", "Equity", "QQQ", 10, 9.0, -90.0),
+    ])
+    assert book.by_date["2026-05-01"]["trades"][0]["id"] == (
+        book.by_date["2026-05-08"]["trades"][0]["id"]
+    )
+
+
+def test_assignment_shares_open_the_lot_the_review_would_hold():
+    book = _book([
+        (date(2026, 5, 1), "option_assigned", "Put",
+         "QQQ260501P00470000", 1, 0.0, 0.0),
+        (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 100, 470.0, -47000.0),
+        (date(2026, 6, 1), "equity_sell", "Equity", "QQQ", 100, 480.0, 48000.0),
+    ])
+    label = book.by_date["2026-05-01"]["trades"][0]["label"]
+    assert "May 1–Jun 1" in label
+    assert book.by_date["2026-06-01"]["trades"][0]["label"] == label
+
+
+def test_two_accounts_use_nicknames_not_the_raw_label():
+    df = _trades([
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260515C00480000", 1, 2.0, 200.0, "Schwab Account", "t1"),
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260515C00490000", 1, 2.0, 200.0, "Schwab Account", "t2"),
+    ])
+    book = classify_chart_book(
+        _normalize_fills(df),
+        label_map={"t1": "Roth ·•1234", "t2": "Taxable ·•9876"},
+    )
+    assert {t["acct"] for t in book.by_date["2026-05-01"]["trades"]} == {
+        "Roth ·•1234", "Taxable ·•9876",
+    }
+
+
+def test_same_day_shares_are_a_day_trade():
+    book = _book([
+        (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 10, 10.0, -100.0),
+        (date(2026, 5, 1), "equity_sell", "Equity", "QQQ", 10, 11.0, 110.0),
+    ])
+    assert book.by_date["2026-05-01"]["day"] is True
+    assert book.by_date["2026-05-01"]["trades"] == []
+
+
+def test_shares_held_across_days_are_one_trade_and_an_intraday_round_trip_is_both():
+    book = _book([
+        (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 100, 10.0, -1000.0),
+        (date(2026, 5, 3), "equity_buy", "Equity", "QQQ", 10, 11.0, -110.0),
+        (date(2026, 5, 3), "equity_sell", "Equity", "QQQ", 10, 12.0, 120.0),
+        (date(2026, 5, 10), "equity_sell", "Equity", "QQQ", 100, 13.0, 1300.0),
+    ])
+    assert book.by_date["2026-05-01"]["day"] is False
+    assert book.by_date["2026-05-03"]["day"] is True
+    assert book.by_date["2026-05-10"]["day"] is False
+    ids = {
+        book.by_date["2026-05-01"]["trades"][0]["id"],
+        book.by_date["2026-05-03"]["trades"][0]["id"],
+        book.by_date["2026-05-10"]["trades"][0]["id"],
+    }
+    assert len(ids) == 1
+    assert "open" not in book.by_date["2026-05-01"]["trades"][0]["label"]
+    assert "May 1–May 10" in book.by_date["2026-05-01"]["trades"][0]["label"]
+
+
+def test_open_trade_stays_open_and_extra_trades_are_all_listed():
+    rows = [
+        (date(2026, 5, 1), "equity_buy", "Equity", "QQQ", 10, 10.0, -100.0),
+    ]
+    for n, strike in enumerate((480, 485, 490, 495)):
+        rows.append((
+            date(2026, 5, 4), "option_buy_to_open", "Call",
+            f"QQQ260618C00{strike}000", 1, 1.0, -100.0,
+        ))
+    book = _book(rows)
+    assert "May 1–open" in book.by_date["2026-05-01"]["trades"][0]["label"]
+    assert len(book.by_date["2026-05-04"]["trades"]) == 4
+
+
+def test_story_markers_carry_the_link_flags_without_changing_the_tip():
+    df = _trades([
+        (date(2026, 5, 1), "option_sell_to_open", "Call",
+         "QQQ260515C00480000", 1, 2.0, 200.0),
+    ])
+    _items, markers, _stats = build_position_story(df, None)
+    marker = markers[0]
+    assert marker["tips"][0]["label"].startswith("Sold")
+    assert marker["day"] is False
+    assert marker["trades"][0]["id"]
+    assert "480 call" in marker["trades"][0]["label"]
+
+
+def test_focus_query_rejects_a_bad_date_and_a_bad_trade_id():
+    assert parse_chart_focus({"day": "", "trade": ""}) is None
+    assert parse_chart_focus({"day": "yesterday"})["kind"] == "bad"
+    assert parse_chart_focus({"day": "2026-02-31"})["kind"] == "bad"
+    assert parse_chart_focus({"trade": "not-an-id"})["kind"] == "bad"
+    assert parse_chart_focus({"day": "2026-05-01"})["kind"] == "day"
+    assert parse_chart_focus({"trade": "a" * 16})["kind"] == "trade"
 
 
 def test_running_total_rounds_and_keeps_the_sign():
@@ -576,11 +912,18 @@ window.htPnlTooltip.fill(root, {
   tips: [{ kind: "sell", label: "Sold call", amt: "\u2212$730", sign: -1 }],
   total: -730
 });
-if (root.children[1].children[0].style.background !== "#f0556d") {
+if (root.children[1].children[0].children[0].style.background !== "#f0556d") {
   throw new Error("sell marker did not use the loss token");
 }
-const one = root.children[1];
-if (one.className !== "ht-pnl-tip-row") {
+function rowsOf(card) {
+  const box = (card.children || []).filter(function (c) {
+    return String(c.className || "").indexOf("ht-pnl-tip-events") === 0;
+  })[0];
+  if (!box) return [];
+  return (box.children || []).filter(function (c) { return c.className === "ht-pnl-tip-row"; });
+}
+const one = rowsOf(root)[0];
+if (!one || one.className !== "ht-pnl-tip-row") {
   throw new Error("fill did not put the trade on one row");
 }
 if (root.children.some(function (c) { return c.className === "ht-pnl-tip-amt"; })) {
@@ -597,13 +940,13 @@ for (var i = 1; i <= 6; i++) {
   tips.push({ kind: "buy", label: "Bought " + i + " \u00d7 $200C", amt: "\u2212$" + i, sign: -1 });
 }
 window.htPnlTooltip.fill(busy, { when: "September 14", kind: "buy", tips: tips, total: 3974 });
-const rows = busy.children.filter(function (c) { return c.className === "ht-pnl-tip-row"; });
+const rows = rowsOf(busy);
 if (rows.length !== 5) throw new Error("expected 5 visible rows, got " + rows.length);
 const more = busy.children.filter(function (c) { return c.className === "ht-pnl-tip-more"; })[0];
 if (!more || textOf(more) !== "+1 more") throw new Error("missing +1 more");
 if (!more._ls.click || !more._ls.mouseenter) throw new Error("+N more has no click/hover handler");
 more._ls.click[0]({ preventDefault: function () {}, stopPropagation: function () {} });
-const expanded = busy.children.filter(function (c) { return c.className === "ht-pnl-tip-row"; });
+const expanded = rowsOf(busy);
 if (expanded.length !== 6) throw new Error("click did not expand, got " + expanded.length);
 if (busy.children.some(function (c) { return c.className === "ht-pnl-tip-more"; })) {
   throw new Error("+N more stayed after expand");
@@ -616,8 +959,220 @@ const hover = element();
 window.htPnlTooltip.fill(hover, { when: "September 14", kind: "buy", tips: tips, total: 3974 });
 const hoverMore = hover.children.filter(function (c) { return c.className === "ht-pnl-tip-more"; })[0];
 hoverMore._ls.mouseenter[0]({ preventDefault: function () {}, stopPropagation: function () {} });
-const hovered = hover.children.filter(function (c) { return c.className === "ht-pnl-tip-row"; });
+const hovered = rowsOf(hover);
 if (hovered.length !== 6) throw new Error("hover did not expand, got " + hovered.length);
+
+const pinned = element();
+window.htPnlTooltip.fill(pinned, {
+  when: "May 8",
+  tips: [],
+  total: 160,
+  change: -40,
+  pinned: true,
+  links: {
+    day: "/position/QQQ?day=2026-05-08",
+    trades: [{ href: "/position/QQQ?trade=abc", text: "See this trade" }],
+    more: null
+  }
+});
+const pinText = textOf(pinned);
+if (pinText.indexOf("Change ") < 0 || pinText.indexOf("\u2212$40") < 0) {
+  throw new Error("pinned card missing the day's change: " + pinText);
+}
+if (pinText.indexOf("Running total ") < 0 || pinText.indexOf("$160") < 0) {
+  throw new Error("pinned card missing the running total: " + pinText);
+}
+const links = pinned.children.filter(function (c) { return c.className === "ht-pnl-tip-links"; })[0];
+if (!links) throw new Error("pinned card has no links");
+const anchors = links.children.filter(function (c) { return c.href; });
+if (anchors.length !== 2) throw new Error("expected day and trade links, got " + anchors.length);
+if (anchors[0].textContent !== "See this day") throw new Error(anchors[0].textContent);
+if (anchors[1].textContent !== "See this trade") throw new Error(anchors[1].textContent);
+if (!pinned.className || pinned.className.indexOf("is-pinned") < 0) {
+  throw new Error("pinned card did not take is-pinned");
+}
+
+const hoverOnly = element();
+window.htPnlTooltip.fill(hoverOnly, {
+  when: "May 8", tips: [], total: 160, change: -40, pinned: false,
+  links: { day: "/position/QQQ?day=2026-05-08", trades: [], more: null }
+});
+if (hoverOnly.children.some(function (c) { return c.className === "ht-pnl-tip-links"; })) {
+  throw new Error("hover card rendered buttons");
+}
+if (textOf(hoverOnly).indexOf("\u2212$40") < 0) throw new Error("hover card dropped the change");
+""",
+            str(script),
+        ],
+        check=True,
+    )
+
+
+def test_moving_the_pin_reuses_one_card_and_unpin_empties_the_slot():
+    """Pin A, then B: the band holds one card, and unpin leaves it empty."""
+    script = ROOT / "app/static/js/pnl-tooltip.js"
+    subprocess.run(
+        [
+            "node",
+            "-e",
+            r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function hasClass(el, name) {
+  return String(el.className || "").split(/\s+/).indexOf(name) >= 0;
+}
+function matches(el, sel) {
+  if (sel === ".ht-pnl-tip") return hasClass(el, "ht-pnl-tip");
+  if (sel === ".ht-pnl-tip.is-pinned") {
+    return hasClass(el, "ht-pnl-tip") && hasClass(el, "is-pinned");
+  }
+  return false;
+}
+
+function walk(el, sel, out) {
+  (el.children || []).forEach(function (child) {
+    if (matches(child, sel)) out.push(child);
+    walk(child, sel, out);
+  });
+}
+
+function node() {
+  return {
+    children: [],
+    style: {},
+    className: "",
+    hidden: false,
+    textContent: "",
+    parentNode: null,
+    isConnected: true,
+    _ls: {},
+    appendChild(child) {
+      if (child.parentNode && child.parentNode.children) {
+        var i = child.parentNode.children.indexOf(child);
+        if (i >= 0) child.parentNode.children.splice(i, 1);
+      }
+      child.parentNode = this;
+      child.isConnected = true;
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren() {
+      this.children.forEach(function (child) { child.parentNode = null; });
+      this.children = [];
+    },
+    setAttribute(name) { if (name === "hidden") this.hidden = true; },
+    removeAttribute(name) { if (name === "hidden") this.hidden = false; },
+    addEventListener(type, fn) {
+      (this._ls[type] = this._ls[type] || []).push(fn);
+    },
+    remove() {
+      if (this.parentNode && this.parentNode.children) {
+        var i = this.parentNode.children.indexOf(this);
+        if (i >= 0) this.parentNode.children.splice(i, 1);
+      }
+      this.parentNode = null;
+      this.isConnected = false;
+    },
+    querySelector(sel) {
+      var found = [];
+      walk(this, sel, found);
+      return found[0] || null;
+    },
+    querySelectorAll(sel) {
+      var found = [];
+      walk(this, sel, found);
+      return found;
+    }
+  };
+}
+
+function textOf(n) {
+  if (!n) return "";
+  if (n.children && n.children.length) return n.children.map(textOf).join("");
+  return n.textContent == null ? "" : String(n.textContent);
+}
+
+const body = node();
+const host = node();
+const canvas = node();
+const slot = node();
+slot.id = "pnl-pin-slot";
+slot.hidden = true;
+body.appendChild(host);
+host.appendChild(canvas);
+body.appendChild(slot);
+
+global.window = {};
+global.document = {
+  documentElement: node(),
+  body: body,
+  createElement: node,
+  createTextNode(text) { return { textContent: text, children: [] }; },
+  getElementById(id) {
+    var found = [];
+    (function scan(el) {
+      if (el.id === id) found.push(el);
+      (el.children || []).forEach(scan);
+    })(body);
+    return found[0] || null;
+  },
+  querySelector(sel) {
+    var found = [];
+    walk(body, sel, found);
+    return found[0] || null;
+  },
+  querySelectorAll(sel) {
+    var found = [];
+    walk(body, sel, found);
+    return found;
+  }
+};
+global.getComputedStyle = function () {
+  return { position: "relative", getPropertyValue: function () { return ""; } };
+};
+global.clearTimeout = function () {};
+
+vm.runInThisContext(fs.readFileSync(process.argv[1], "utf8"));
+const chart = { canvas: canvas };
+function model(when, day) {
+  return {
+    when: when,
+    tips: [],
+    total: 10,
+    change: 1,
+    links: { day: "/position/QQQ?day=" + day, trades: [{ href: "/t", text: "See this trade" }], more: null }
+  };
+}
+window.htPnlTooltip.pin(chart, model("May 2", "2026-05-02"), { x: 10, y: 10 });
+window.htPnlTooltip.pin(chart, model("May 8", "2026-05-08"), { x: 40, y: 10 });
+const cards = slot.querySelectorAll(".ht-pnl-tip");
+if (cards.length !== 1) throw new Error("slot held " + cards.length + " cards");
+const shown = textOf(cards[0]);
+if (shown.indexOf("May 8") < 0) throw new Error("card is not May 8: " + shown);
+if (shown.indexOf("May 2") >= 0) throw new Error("old card text stayed: " + shown);
+const everywhere = document.querySelectorAll(".ht-pnl-tip");
+if (everywhere.length !== 1) throw new Error("document held " + everywhere.length + " cards");
+let closed = 0;
+window.htPnlTooltip.onClose = function () { closed += 1; };
+function findX(el) {
+  if (String(el.className || "").indexOf("ht-pnl-tip-x") >= 0) return el;
+  var kids = el.children || [];
+  for (var i = 0; i < kids.length; i++) {
+    var found = findX(kids[i]);
+    if (found) return found;
+  }
+  return null;
+}
+const closer = findX(cards[0]);
+if (!closer || !closer._ls.click || !closer._ls.click.length) throw new Error("close button has no handler");
+closer._ls.click[0]({ preventDefault: function () {}, stopPropagation: function () {} });
+if (closed !== 1) throw new Error("close did not dismiss, ran " + closed);
+window.htPnlTooltip.unpin(chart);
+if (slot.querySelectorAll(".ht-pnl-tip").length !== 0) {
+  throw new Error("unpin left a card in the slot");
+}
+if (!slot.hidden) throw new Error("unpin left the slot open");
 """,
             str(script),
         ],

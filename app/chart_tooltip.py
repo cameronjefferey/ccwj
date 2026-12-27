@@ -87,6 +87,23 @@ def format_running_number(value):
     return phrase[len("Running total "):]
 
 
+def format_day_change(value):
+    """That day's move in the running total. '+$120' / '−$40' / '$0'.
+
+    Unlike a fill amount, a flat day still has a number — the card and
+    the day page would otherwise look like the change was missing.
+    """
+    n = whole_dollars(value)
+    if n is None:
+        return None
+    if n == 0:
+        return "$0"
+    body = f"${abs(n):,}"
+    if n > 0:
+        return f"+{body}"
+    return f"{_MINUS}{body}"
+
+
 def clip_tips(tips, limit=TIP_VISIBLE_MAX):
     """(shown, hidden_count). Hidden count is what '+2 more' reports.
 
