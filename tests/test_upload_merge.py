@@ -125,6 +125,13 @@ def test_purge_user_removes_owned_tenants_even_with_null_or_stale_user_id(
         "_get_file_content",
         lambda path: existing if path == HISTORY_PATH else None,
     )
+    purged_execution_tenants = []
+    monkeypatch.setattr(
+        "app.order_executions.purge_order_executions",
+        lambda tenant_ids: (
+            purged_execution_tenants.append(set(tenant_ids)) or 2
+        ),
+    )
     committed = {}
 
     def _commit(path_contents, _message):
@@ -139,11 +146,71 @@ def test_purge_user_removes_owned_tenants_even_with_null_or_stale_user_id(
 
     assert ok is True and err is None and marker == "dispatch:123"
     assert removed[HISTORY_PATH] == 3
+    assert removed["order_executions"] == 2
+    assert purged_execution_tenants == [{owned_tenant}]
     kept = pd.read_csv(
         io.StringIO(committed[HISTORY_PATH]), dtype=str, keep_default_na=False
     )
     assert set(kept["Symbol"]) == {"MSFT", "NVDA"}
     assert set(kept["tenant_id"]) == {other_tenant}
+
+
+def test_purge_user_deletes_execution_rows_when_seed_tables_are_empty(monkeypatch):
+    tenant_id = "snaptrade:execution-only"
+    monkeypatch.setattr(_upload, "_upload_github_config_ok", lambda: (True, None))
+    monkeypatch.setattr(
+        "app.models.get_broker_tenants_for_user",
+        lambda user_id, include_inactive=False: (
+            [{"tenant_id": tenant_id}]
+            if user_id == 42 and include_inactive
+            else []
+        ),
+    )
+    monkeypatch.setattr(_upload, "_get_file_content", lambda _path: None)
+    seen = []
+    monkeypatch.setattr(
+        "app.order_executions.purge_order_executions",
+        lambda tenant_ids: seen.append(set(tenant_ids)) or 4,
+    )
+
+    ok, err, removed, marker = _upload.purge_user_id_from_seeds(
+        42, commit_message="delete execution-only user",
+    )
+
+    assert ok is True and err is None and marker is None
+    assert removed["order_executions"] == 4
+    assert seen == [{tenant_id}]
+
+
+def test_purge_user_fails_closed_when_execution_delete_fails(monkeypatch):
+    tenant_id = "snaptrade:execution-delete-fails"
+    monkeypatch.setattr(_upload, "_upload_github_config_ok", lambda: (True, None))
+    monkeypatch.setattr(
+        "app.models.get_broker_tenants_for_user",
+        lambda user_id, include_inactive=False: (
+            [{"tenant_id": tenant_id}]
+            if user_id == 42 and include_inactive
+            else []
+        ),
+    )
+    monkeypatch.setattr(_upload, "_get_file_content", lambda _path: None)
+
+    def _fail(_tenant_ids):
+        raise RuntimeError("side table unavailable")
+
+    monkeypatch.setattr(
+        "app.order_executions.purge_order_executions",
+        _fail,
+    )
+
+    ok, err, removed, marker = _upload.purge_user_id_from_seeds(
+        42, commit_message="delete must fail closed",
+    )
+
+    assert ok is False
+    assert "Could not purge order_executions" in err
+    assert marker is None
+    assert "order_executions" not in removed
 
 
 def test_purge_tenant_ids_drops_only_that_tenant(monkeypatch):

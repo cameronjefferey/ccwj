@@ -3629,6 +3629,7 @@ def _run_sync(user_id, client, *, snap, acc_row, lookback_days, defer_push=False
         account_name=account_name,
         user_id=user_id,
         tenant_id=tenant_id,
+        snaptrade_account_id=snaptrade_account_id,
     )
     positions = _fetch_positions(client, snap_user_id, snap_secret, snaptrade_account_id)
     option_holdings = _fetch_option_holdings(client, snap_user_id, snap_secret, snaptrade_account_id)
@@ -4145,8 +4146,8 @@ def _fetch_recent_orders(
     ``time_executed``.
 
     The endpoint is the last 24 hours and defaults to executed orders.
-    The sync path leaves ``only_executed`` unset so that default stays.
-    Practice passes ``False`` so an open order is visible.
+    Sync and Practice pass ``False`` so partial executions and open orders
+    are available to their downstream evidence filters.
     """
     kwargs = {
         "user_id": snap_user_id,
@@ -4240,7 +4241,14 @@ def _order_rows(resp):
     return out
 
 
-def _record_synced_order_executions(orders, *, account_name, user_id, tenant_id):
+def _record_synced_order_executions(
+    orders,
+    *,
+    account_name,
+    user_id,
+    tenant_id,
+    snaptrade_account_id,
+):
     """Write execution timestamps. Never raises into the seed sync."""
     try:
         from app.order_executions import record_order_executions_safe
@@ -4249,6 +4257,7 @@ def _record_synced_order_executions(orders, *, account_name, user_id, tenant_id)
             account_name=account_name,
             user_id=user_id,
             tenant_id=tenant_id,
+            snaptrade_account_id=snaptrade_account_id,
         )
     except Exception as exc:
         app.logger.error(
@@ -4262,25 +4271,29 @@ def _fetch_sync_orders(client, snap_user_id, snap_secret, account_id):
 
     ``recent_orders`` is the last 24 hours and, on Schwab, has come back
     empty for option fills that the account orders endpoint already has.
-    ``state=executed`` and ``days=1`` is that endpoint's real-time window.
-    Recent rows win when both list the same brokerage order id. A failure
-    on either call is logged and skipped so one orders 403 cannot fail
-    the sync (activities remain the authoritative history).
+    Both reads include every status so a partially filled then cancelled
+    order can retain its execution clock. The history mapper still admits
+    only ``EXECUTED`` rows, while ``order_executions`` requires explicit
+    positive ``filled_quantity`` evidence for any other status. Recent rows
+    win when both list the same brokerage order id. A failure on either call
+    is logged and skipped so one orders 403 cannot fail the sync (activities
+    remain the authoritative history).
     """
     recent = _fetch_recent_orders(
         client, snap_user_id, snap_secret, account_id,
+        only_executed=False,
     )
-    executed = _fetch_account_orders(
+    account_orders = _fetch_account_orders(
         client, snap_user_id, snap_secret, account_id,
-        state="executed", days=1,
+        state="all", days=1,
     )
-    if not recent and executed:
+    if not recent and account_orders:
         app.logger.info(
             "SnapTrade sync: recent_orders empty; account orders "
-            "state=executed days=1 returned %d for account=%s",
-            len(executed), account_id,
+            "state=all days=1 returned %d for account=%s",
+            len(account_orders), account_id,
         )
-    return _merge_order_rows(recent, executed)
+    return _merge_order_rows(recent, account_orders)
 
 
 def _merge_order_rows(primary, secondary):

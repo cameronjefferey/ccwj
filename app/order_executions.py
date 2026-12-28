@@ -18,8 +18,9 @@ missing). Repeated polls upsert on ``(tenant_id, brokerage_order_id)``.
 collides across physical accounts.
 
 Rows without a parseable ``time_executed`` are skipped. ``time_updated``
-is not a substitute. A write failure is logged and never raised to the
-sync.
+is not a substitute. Partially filled orders are kept only when the
+broker explicitly reports a positive ``filled_quantity``. A write failure
+is logged and never raised to the sync.
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Iterable, Mapping, Optional
 
+from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
 from app.seed_store import _PRODUCTION_RAW_DATASET, raw_dataset, raw_project
@@ -214,7 +216,10 @@ def execution_rows_from_orders(
 ) -> ExecutionBuild:
     """Build side-table rows from a SnapTrade orders payload.
 
-    Only ``EXECUTED`` orders with a real ``time_executed`` are kept.
+    ``EXECUTED`` orders with a real ``time_executed`` are kept. Other
+    statuses are kept only when the source explicitly reports a positive
+    ``filled_quantity``; this preserves partially filled then cancelled
+    orders without turning unfilled cancellations into trades.
     ``time_updated`` is ignored. Option rows are included even when the
     action is a bare BUY/SELL (history defers those to activities; the
     timestamp is still a fill clock).
@@ -229,7 +234,10 @@ def execution_rows_from_orders(
     skipped = 0
     for flat, source, leg in _iter_flat_orders(orders):
         status = str(flat.get("status") or "").strip().upper()
-        if status != EXECUTED_STATUS:
+        if (
+            status != EXECUTED_STATUS
+            and _explicit_filled_quantity(source, leg) <= 0
+        ):
             continue
         order_id = str(flat.get("brokerage_order_id") or "").strip()
         if not order_id:
@@ -307,12 +315,71 @@ def upsert_order_executions(rows, *, dataset: Optional[str] = None, client=None)
     return written
 
 
+def upsert_order_executions_for_account(
+    rows,
+    *,
+    user_id,
+    snaptrade_account_id,
+    dataset: Optional[str] = None,
+    client=None,
+) -> int:
+    """Write only while the fetched SnapTrade account still exists.
+
+    Fetches happen outside the cluster-wide seed lock. Account deletion holds
+    that lock from raw-data purge through the Postgres cascade, so this check
+    runs on the winning side of the race and prevents a late sync or backfill
+    from recreating deleted execution rows.
+    """
+    from app.upload import _snaptrade_write_target_exists, seed_write_lock
+
+    with seed_write_lock():
+        if not _snaptrade_write_target_exists(user_id, snaptrade_account_id):
+            return 0
+        return upsert_order_executions(rows, dataset=dataset, client=client)
+
+
+def purge_order_executions(
+    tenant_ids,
+    *,
+    dataset: Optional[str] = None,
+    client=None,
+) -> int:
+    """Delete every execution row for the supplied canonical tenants.
+
+    A missing side table is the legitimate first-write state. Other BigQuery
+    errors propagate so account deletion fails closed instead of promising
+    that retained trading data was removed.
+    """
+    wanted = sorted({
+        str(tenant_id).strip()
+        for tenant_id in (tenant_ids or ())
+        if str(tenant_id or "").strip()
+    })
+    if not wanted:
+        return 0
+    client = client or _default_client()
+    table = order_executions_table_id(dataset)
+    job_config = bigquery.QueryJobConfig(query_parameters=[
+        bigquery.ArrayQueryParameter("tenant_ids", "STRING", wanted),
+    ])
+    try:
+        job = client.query(
+            f"DELETE FROM `{table}` WHERE tenant_id IN UNNEST(@tenant_ids)",
+            job_config=job_config,
+        )
+        job.result()
+    except NotFound:
+        return 0
+    return int(getattr(job, "num_dml_affected_rows", 0) or 0)
+
+
 def record_order_executions_safe(
     orders,
     *,
     account_name: str,
     user_id,
     tenant_id: str,
+    snaptrade_account_id,
     dataset: Optional[str] = None,
     client=None,
 ) -> int:
@@ -334,7 +401,13 @@ def record_order_executions_safe(
             )
         if not built.rows:
             return 0
-        written = upsert_order_executions(built.rows, dataset=dataset, client=client)
+        written = upsert_order_executions_for_account(
+            built.rows,
+            user_id=user_id,
+            snaptrade_account_id=snaptrade_account_id,
+            dataset=dataset,
+            client=client,
+        )
         _log.info("order_executions: upserted %s rows", written)
         return written
     except Exception as exc:
@@ -361,10 +434,11 @@ def load_order_history(client, snap_user_id, snap_secret, account_id):
     )
     recent = _fetch_recent_orders(
         client, snap_user_id, snap_secret, account_id,
+        only_executed=False,
     )
     older = _fetch_account_orders(
         client, snap_user_id, snap_secret, account_id,
-        state="executed", days=ORDER_HISTORY_MAX_DAYS,
+        state="all", days=ORDER_HISTORY_MAX_DAYS,
     )
     return _merge_order_rows(recent, older)
 
@@ -382,7 +456,7 @@ def run_backfill(
     """Upsert order history for each connected account.
 
     ``fetch_orders(row)`` returns the SnapTrade payload.
-    ``upsert(rows)`` writes one account's rows. A row with no
+    ``upsert(rows, account_row)`` writes one account's rows. A row with no
     ``tenant_id`` is skipped because the merge key needs it. Frozen and
     broken accounts are attempted unless the caller passes
     ``user_allowed`` or ``skip_broken=True``. Dry run builds rows and
@@ -436,7 +510,7 @@ def run_backfill(
         if dry_run or not built.rows:
             continue
         try:
-            summary["written"] += int(upsert(built.rows) or 0)
+            summary["written"] += int(upsert(built.rows, row) or 0)
         except Exception:
             summary["write_errors"] += 1
     return summary
@@ -488,6 +562,19 @@ def _quantity(flat: Mapping):
     if number is None:
         return None
     return abs(number)
+
+
+def _explicit_filled_quantity(order: Mapping, leg) -> float:
+    """Positive quantity the broker explicitly identified as filled.
+
+    ``_leg_as_order`` intentionally falls back from ``filled_quantity`` to
+    ``total_quantity`` for fully executed history rows. That fallback cannot
+    prove a partial/cancelled order actually traded, so inspect the original
+    source object here.
+    """
+    source = leg if isinstance(leg, Mapping) else order
+    number = _optional_float(source.get("filled_quantity"))
+    return abs(number) if number is not None else 0.0
 
 
 def _executed_at(order: Mapping, leg):

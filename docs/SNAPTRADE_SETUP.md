@@ -151,7 +151,8 @@ verification — acceptable for local dev only.
     - **`happytrader-snaptrade-intraday` — real-time orders poll, every
       ~15 min during market hours** (`--intraday`; suggested
       `*/15 13-21 * * 1-5` UTC). Reads the real-time orders feed
-      (`recent_orders` plus account orders `state=executed`, `days=1`;
+      (`recent_orders` with all statuses plus account orders `state=all`,
+      `days=1`; downstream requires explicit filled quantity evidence;
       skipping the T+1 `activities` feed) and pushes a **history-only**
       diff — only NEW trade fills hit `trade_history`; the
       positions/balances **snapshots are NOT rewritten** (they drift on
@@ -181,7 +182,8 @@ verification — acceptable for local dev only.
   > every broker** (the broker posts transactions the night after close). It
   > could never advance same-day data, so it was deleted. Same-day trades ride
   > the real-time **ORDERS** feed (`recent_orders` and account orders
-  > `state=executed` `days=1`); positions/orders/balances
+  > `state=all` `days=1`, filtered to actual fills downstream);
+  > positions/orders/balances
   > are already live on this plan. If the cron still exists in the Render
   > dashboard, delete it. The `--force-refresh` flag is retained but dormant
   > (only meaningful on a hypothetical future cached plan)

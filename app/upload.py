@@ -2908,10 +2908,12 @@ def merge_and_push_seeds_batch(entries, *, commit_message, skipped=None):
 
 @_serialized_seed_write
 def purge_user_id_from_seeds(user_id, *, commit_message):
-    """Strip every raw-seed row owned by ``user_id`` and write the
-    cleaned tables back to the seed store (a tenant-scoped delete
-    implemented as read → filter → atomic ``WRITE_TRUNCATE`` rewrite, so
-    it shares the exact storage path and locking every other writer uses).
+    """Strip every raw trading row owned by ``user_id``.
+
+    The three seed tables use a tenant-scoped read → filter → atomic
+    ``WRITE_TRUNCATE`` rewrite. The ``order_executions`` side table uses a
+    tenant-scoped DELETE under the same cluster-wide lock, so account deletion
+    cannot retain exact order clocks or race with a late sync/backfill.
 
     Why this exists: the marts are rebuilt from the raw seed tables on
     every dbt build (``.github/workflows/bigquery_update.yml``). Issuing a
@@ -2930,9 +2932,10 @@ def purge_user_id_from_seeds(user_id, *, commit_message):
     history indefinitely even though the UI says their data was deleted.
 
     Returns ``(ok, error_message, rows_removed_dict, build_marker or None)``
-    where ``rows_removed_dict`` maps each seed path to how many rows were
-    dropped. ``ok=True`` with empty ``rows_removed`` and marker ``None``
-    means no matching rows existed (no write happened).
+    where ``rows_removed_dict`` maps each seed path (plus
+    ``order_executions``) to how many rows were dropped. ``ok=True`` with
+    all-zero ``rows_removed`` and marker ``None`` means no matching rows
+    existed (no write happened).
     """
     ok, err = _upload_github_config_ok()
     if not ok:
@@ -3039,15 +3042,28 @@ def purge_user_id_from_seeds(user_id, *, commit_message):
         path_contents.append((path, cleaned.to_csv(index=False)))
         rows_removed[path] = removed
 
-    if not path_contents:
-        return True, None, rows_removed, None
+    head_sha = None
+    if path_contents:
+        try:
+            ok, err, head_sha, _no_changes = _commit_git_paths(
+                path_contents, commit_message,
+            )
+        except Exception as exc:
+            return False, str(exc), rows_removed, None
+        if not ok:
+            return False, err or "Seed store write failed.", rows_removed, None
 
     try:
-        ok, err, head_sha, _no_changes = _commit_git_paths(path_contents, commit_message)
+        from app.order_executions import purge_order_executions
+
+        rows_removed["order_executions"] = purge_order_executions(tenant_ids)
     except Exception as exc:
-        return False, str(exc), rows_removed, None
-    if not ok:
-        return False, err or "Seed store write failed.", rows_removed, None
+        return (
+            False,
+            f"Could not purge order_executions: {redact_sync_log(exc)[:500]}",
+            rows_removed,
+            head_sha,
+        )
     return True, None, rows_removed, head_sha
 
 
