@@ -345,11 +345,12 @@ def _stamp_same_day_expiry(fills):
 
 
 def _opens_before_closes(fills):
-    """Within one contract and one day, process the open before the close.
+    """Order date-only option fills without joining separate lifetimes.
 
     Fills share a date and the warehouse row order is not a time. Sorting
-    every open on the account before every close would narrate a same-day
-    covered call before the shares. Only the slots of one contract move.
+    opens first is correct when the day starts flat. When a contract was
+    already open, closes that fit the carried quantity must run first so a
+    close/reopen does not fuse two lifetimes. Only one contract's slots move.
     """
     groups = {}
     for index, fill in enumerate(fills):
@@ -357,20 +358,66 @@ def _opens_before_closes(fills):
             continue
         key = (fill["date"], fill.get("state_key"), fill["trade_symbol"])
         groups.setdefault(key, []).append(index)
-    for slots in groups.values():
+    running = {}
+    for (_day, state_key, trade_symbol), slots in groups.items():
         if len(slots) < 2:
+            fill = fills[slots[0]]
+            book = (state_key, trade_symbol)
+            qty = abs(float(fill.get("quantity") or 0))
+            if fill["action"] in ("option_sell_to_open", "option_buy_to_open"):
+                running[book] = running.get(book, 0.0) + qty
+            elif fill["action"] in _CLOSE_ACTIONS:
+                running[book] = max(0.0, running.get(book, 0.0) - qty)
             continue
-        ordered = sorted(
-            (fills[i] for i in slots),
-            key=lambda fill: (
+        book = (state_key, trade_symbol)
+        carried = running.get(book, 0.0)
+
+        def _sort_key(fill):
+            return (
                 _OPEN_BEFORE_CLOSE.get(fill["action"], 4),
                 fill.get("price") or 0.0,
                 fill.get("amount") or 0.0,
                 fill.get("quantity") or 0.0,
-            ),
-        )
+            )
+
+        rows = [fills[i] for i in slots]
+        opens = sorted([
+            fill for fill in rows
+            if fill["action"] in ("option_sell_to_open", "option_buy_to_open")
+        ], key=_sort_key)
+        closes = sorted([
+            fill for fill in rows if fill["action"] in _CLOSE_ACTIONS
+        ], key=lambda fill: (
+            -abs(float(fill.get("quantity") or 0)),
+            _sort_key(fill),
+        ))
+        other = sorted([
+            fill for fill in rows
+            if (
+                fill["action"] not in ("option_sell_to_open", "option_buy_to_open")
+                and fill["action"] not in _CLOSE_ACTIONS
+            )
+        ], key=_sort_key)
+
+        before_reopen = []
+        after_reopen = []
+        remaining = carried
+        if remaining > 1e-6:
+            for fill in closes:
+                qty = abs(float(fill.get("quantity") or 0))
+                if qty <= remaining + 1e-6:
+                    before_reopen.append(fill)
+                    remaining = max(0.0, remaining - qty)
+                else:
+                    after_reopen.append(fill)
+        else:
+            after_reopen = closes
+        ordered = before_reopen + opens + after_reopen + other
         for slot, fill in zip(sorted(slots), ordered):
             fills[slot] = fill
+        opened_qty = sum(abs(float(fill.get("quantity") or 0)) for fill in opens)
+        closed_qty = sum(abs(float(fill.get("quantity") or 0)) for fill in closes)
+        running[book] = max(0.0, carried + opened_qty - closed_qty)
 
 
 _CLOSE_ACTIONS = frozenset({
