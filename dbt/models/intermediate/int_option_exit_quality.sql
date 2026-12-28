@@ -123,7 +123,14 @@ expiry_close_lookup as (
     select
         symbol,
         date as expiry_date,
-        any_value(close_price) as close_price,
+        -- A loader run can straddle 4:15 ET while fetching the same symbol
+        -- for several accounts. Keep the price from a fetch explicitly
+        -- stamped final instead of pairing LOGICAL_OR(TRUE) with an
+        -- arbitrary earlier intraday price.
+        coalesce(
+            any_value(if(close_is_final is true, close_price, null)),
+            any_value(close_price)
+        ) as close_price,
         -- NULL when the loader has not stamped the column yet.
         logical_or(close_is_final) as close_is_final
     from {{ ref('stg_daily_prices') }}

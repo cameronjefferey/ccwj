@@ -1435,9 +1435,15 @@
                 {% set ocost = current_positions | sum(attribute='cost_basis') if current_positions else 0 %}
                 {% set omv = current_positions | sum(attribute='market_value') if current_positions else 0 %}
                 {% set opnl = current_positions | sum(attribute='unrealized_pnl') if current_positions else 0 %}
-                {# A vertical's Cost cell is a credit or debit, not a summand.
-                   The closed cost/value totals stay dollar costs only when
-                   every closed row is a single leg. P&L always sums. #}
+                {# The route supplies totals from every closed outcome,
+                   including paginated rows. The fallback keeps isolated
+                   fragment renders/tests usable with their complete list. #}
+                {% if display_totals is defined %}
+                {% set ccost = display_totals.closed.cost %}
+                {% set cproc = display_totals.closed.proceeds %}
+                {% set cpnl = display_totals.closed.pnl %}
+                {% set cost_totals = display_totals.closed.show_cost_totals %}
+                {% else %}
                 {% set ns = namespace(ccost=0.0, cproc=0.0, cpnl=0.0, plain=0, vertical=0) %}
                 {% for o in trade_outcomes or [] %}
                 {% set ns.cpnl = ns.cpnl + (o.pnl or 0) %}
@@ -1453,6 +1459,7 @@
                 {% set cproc = ns.cproc %}
                 {% set cpnl = ns.cpnl %}
                 {% set cost_totals = ns.plain and not ns.vertical %}
+                {% endif %}
                 {% set gcost = ocost + ccost %}
                 {% set gval = omv + cproc %}
                 {% set gpnl = opnl + cpnl %}
@@ -2252,8 +2259,14 @@
 <div class="pd-fold" id="pd-raw">
     <div class="pd-fold-head">
         <h2 class="pd-h">Raw Transaction Log</h2>
+        {% if display_totals is defined %}
+        {% set trade_cash = display_totals.raw.cash %}
+        {% set trade_count = display_totals.raw.count %}
+        {% else %}
         {% set trade_cash = trades | sum(attribute='amount') %}
-        <p class="pd-fold-note">{{ trades|length }} fills · {{ money(trade_cash) }}</p>
+        {% set trade_count = trades | length %}
+        {% endif %}
+        <p class="pd-fold-note">{{ trade_count }} fills · {{ money(trade_cash) }}</p>
     </div>
     <div class="pd-fold-body">
         <input type="text" id="tradeSearch" class="form-control form-control-sm mb-2"

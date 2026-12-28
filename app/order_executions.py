@@ -351,8 +351,9 @@ def load_order_history(client, snap_user_id, snap_secret, account_id):
     """Executed orders over SnapTrade's longest order-history window.
 
     Recent orders win when both feeds list the same brokerage order id,
-    matching the live sync. A fetch error on either call is empty, the
-    same way the sync treats an orders 403.
+    matching the live sync. Unlike the best-effort live sync, backfill
+    errors propagate: treating a failed 90-day read as an empty success
+    can permanently lose timestamps when that source window advances.
     """
     from app.snaptrade import (
         _fetch_account_orders,
@@ -361,10 +362,12 @@ def load_order_history(client, snap_user_id, snap_secret, account_id):
     )
     recent = _fetch_recent_orders(
         client, snap_user_id, snap_secret, account_id,
+        raise_on_error=True,
     )
     older = _fetch_account_orders(
         client, snap_user_id, snap_secret, account_id,
         state="executed", days=ORDER_HISTORY_MAX_DAYS,
+        raise_on_error=True,
     )
     return _merge_order_rows(recent, older)
 

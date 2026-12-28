@@ -15,7 +15,11 @@ from app.routes import (
     _rollup_int_strategy_to_summary_shape,
     _supplement_summary_with_rolled,
 )
-from app.position_detail import _filter_execution_review_to_leg
+from app.position_detail import (
+    _filter_execution_review_to_leg,
+    _limited_rows,
+    _position_detail_display_totals,
+)
 
 
 def _legs_row(
@@ -75,6 +79,40 @@ def _summary_row(account, strategy, status, total_pnl, symbol="RDDT"):
         "dividend_count": 0,
         "total_return": total_pnl,
     }
+
+
+def test_position_detail_totals_include_rows_hidden_by_pagination():
+    outcomes = [
+        {
+            "pnl": 250.0,
+            "cost": 100.0,
+            "proceeds": 350.0,
+            "vertical": False,
+        }
+        for _ in range(40)
+    ]
+    outcomes.append({
+        "pnl": -50000.0,
+        "cost": 50000.0,
+        "proceeds": 0.0,
+        "vertical": False,
+    })
+    trades = [{"amount": 100.0} for _ in range(40)] + [{"amount": -9000.0}]
+
+    totals = _position_detail_display_totals(outcomes, trades)
+    shown_outcomes, hidden_outcomes = _limited_rows(outcomes, 40, False)
+    shown_trades, hidden_trades = _limited_rows(trades, 40, False)
+
+    assert sum(row["pnl"] for row in shown_outcomes) == 10000.0
+    assert totals["closed"] == {
+        "cost": 54000.0,
+        "proceeds": 14000.0,
+        "pnl": -40000.0,
+        "show_cost_totals": True,
+    }
+    assert totals["raw"] == {"count": 41, "cash": -5000.0}
+    assert (hidden_outcomes, hidden_trades) == (1, 1)
+    assert len(shown_trades) == 40
 
 
 def test_merge_adds_all_closed_strategies_when_summary_empty():

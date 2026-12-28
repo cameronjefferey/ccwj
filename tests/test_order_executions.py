@@ -492,12 +492,14 @@ def test_resolve_dataset_dev_prod_and_dry_run(monkeypatch):
 def test_load_order_history_uses_the_api_max_lookback(monkeypatch):
     seen = {}
 
-    def recent(*_args, **_kwargs):
+    def recent(*_args, **kwargs):
+        seen["recent_raise"] = kwargs.get("raise_on_error")
         return [{"brokerage_order_id": "recent", "status": "EXECUTED"}]
 
     def older(*_args, **kwargs):
         seen["state"] = kwargs.get("state")
         seen["days"] = kwargs.get("days")
+        seen["older_raise"] = kwargs.get("raise_on_error")
         return [
             {"brokerage_order_id": "older", "status": "EXECUTED"},
             {"brokerage_order_id": "recent", "status": "EXECUTED"},
@@ -507,13 +509,50 @@ def test_load_order_history_uses_the_api_max_lookback(monkeypatch):
     monkeypatch.setattr("app.snaptrade._fetch_account_orders", older)
     rows = load_order_history(object(), "snap-user", "snap-secret", "account-1")
     assert ORDER_HISTORY_MAX_DAYS == 90
-    assert seen == {"state": "executed", "days": 90}
+    assert seen == {
+        "recent_raise": True,
+        "state": "executed",
+        "days": 90,
+        "older_raise": True,
+    }
     assert [row["brokerage_order_id"] for row in rows] == ["recent", "older"]
+
+
+def test_load_order_history_propagates_a_partial_fetch(monkeypatch):
+    monkeypatch.setattr(
+        "app.snaptrade._fetch_recent_orders",
+        lambda *_args, **_kwargs: [],
+    )
+
+    def fail_older(*_args, **_kwargs):
+        raise RuntimeError("90-day endpoint unavailable")
+
+    monkeypatch.setattr("app.snaptrade._fetch_account_orders", fail_older)
+    with pytest.raises(RuntimeError, match="90-day endpoint unavailable"):
+        load_order_history(object(), "snap-user", "snap-secret", "account-1")
+
+
+def test_account_orders_raise_only_when_backfill_requests_it():
+    from app.snaptrade import _fetch_account_orders
+
+    class _Info:
+        def get_user_account_orders(self, **_kwargs):
+            raise RuntimeError("orders endpoint unavailable")
+
+    class _Client:
+        account_information = _Info()
+
+    assert _fetch_account_orders(_Client(), "u", "s", "a") == []
+    with pytest.raises(RuntimeError, match="orders endpoint unavailable"):
+        _fetch_account_orders(
+            _Client(), "u", "s", "a", raise_on_error=True,
+        )
 
 
 def test_backfill_dry_run_counts_rows_and_does_not_write():
     accounts = [
         {"user_id": 9, "tenant_id": TENANT, "account_name": "Paper Book"},
+        {"user_id": 7, "tenant_id": "snaptrade:fetch-fails", "account_name": "Fail"},
         {"user_id": 4, "tenant_id": "", "account_name": "No Tenant"},
         {
             "user_id": 5,
@@ -541,7 +580,8 @@ def test_backfill_dry_run_counts_rows_and_does_not_write():
         user_allowed=lambda user_id: user_id != 6,
         skip_broken=True,
     )
-    assert summary["accounts"] == 1
+    assert summary["accounts"] == 2
+    assert summary["fetch_errors"] == 1
     assert summary["rows"] == 1
     assert summary["skipped_missing_time"] == 1
     assert summary["written"] == 0
@@ -596,7 +636,8 @@ def _script():
 
 
 def test_backfill_cli_accepts_dry_run_and_env():
-    parser = _script().build_parser()
+    script = _script()
+    parser = script.build_parser()
     args = parser.parse_args(["--dry-run", "--env", "dev"])
     assert args.dry_run is True
     assert args.env == "dev"
@@ -605,6 +646,9 @@ def test_backfill_cli_accepts_dry_run_and_env():
     assert prod.allow_prod is True
     named = parser.parse_args(["--dataset", "analytics_raw_dev", "--dry-run"])
     assert named.dataset == "analytics_raw_dev"
+    assert script.backfill_failed({"fetch_errors": 1, "write_errors": 0})
+    assert script.backfill_failed({"fetch_errors": 0, "write_errors": 1})
+    assert not script.backfill_failed({"fetch_errors": 0, "write_errors": 0})
 
 
 def test_run_sync_records_both_paths_and_keeps_history_dates(monkeypatch):

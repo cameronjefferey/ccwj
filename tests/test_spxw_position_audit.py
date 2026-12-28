@@ -581,6 +581,27 @@ def test_close_is_final_follows_the_price_row():
     assert close_is_final(date(2026, 6, 1), settled) is True
 
 
+def test_price_finality_uses_each_fetch_start_and_keeps_its_final_price():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    loader = (root / "current_position_stock_price.py").read_text()
+    main = loader.split("def _main():", 1)[1]
+    fetch_stamp = main.index("fetch_started_at = datetime.now(_NY)")
+    fetch_call = main.index("_fetch_history_for_symbol(", fetch_stamp)
+    row_stamp = main.index(
+        "close_is_final(bar_date, fetch_started_at)", fetch_call
+    )
+    concat = main.index("pd.concat(all_data", row_stamp)
+    assert fetch_stamp < fetch_call < row_stamp < concat
+    assert "close_is_final(bar_date, fetched_at)" not in main
+
+    quality = (
+        root / "dbt/models/intermediate/int_option_exit_quality.sql"
+    ).read_text()
+    assert "any_value(if(close_is_final is true, close_price, null))" in quality
+
+
 def test_round_trip_if_held_uses_its_own_quantity():
     from app.held_chart import stamp_held_column
 
