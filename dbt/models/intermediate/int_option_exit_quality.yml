@@ -1,0 +1,73 @@
+version: 2
+
+unit_tests:
+  - name: option_exit_quality_uses_parent_index_close
+    description: >
+      Weekly index roots use the parent index close when a partial price run
+      retained SPX/NDX/RUT but omitted the equivalent weekly alias.
+    model: int_option_exit_quality
+    given:
+      - input: ref('int_option_contracts')
+        rows:
+          - tenant_id: tenant:test
+            account: Test
+            user_id: 1
+            underlying_symbol: SPXW
+            trade_symbol: SPXW240119C04950000
+            option_type: C
+            option_strike: 4950
+            option_expiry: '2024-01-19'
+            direction: Bought
+            open_date: '2024-01-19'
+            close_date: '2024-01-19'
+            close_type: Closed
+            days_in_trade: 0
+            contracts_sold_to_open: 0
+            contracts_bought_to_open: 1
+            premium_received: 0
+            premium_paid: 200
+            cost_to_close: 0
+            proceeds_from_close: 100
+            realized_pnl: -100
+            status: Closed
+      - input: ref('stg_daily_prices')
+        rows:
+          - account: Test
+            user_id: 1
+            symbol: SPX
+            date: '2024-01-19'
+            close_price: 5000
+            dividend: 0
+            close_is_final: true
+      - input: ref('int_option_rolls')
+        rows:
+          - tenant_id: tenant:unused
+            account: Unused
+            user_id: 999
+            old_trade_symbol: UNUSED
+            new_trade_symbol: UNUSED2
+            new_strike: 1
+            new_expiry: '2099-01-01'
+            net_roll_credit: 0
+      - input: ref('int_option_exit_analysis')
+        rows:
+          - tenant_id: tenant:unused
+            account: Unused
+            user_id: 999
+            trade_symbol: UNUSED
+            peak_unrealized_pnl: 0
+            peak_date: '2099-01-01'
+            snapshot_count: 0
+            snapshot_density: 0
+            data_reliable: false
+            pnl_given_back: 0
+            giveback_pct: 0
+            days_held_past_peak: 0
+    expect:
+      rows:
+        - tenant_id: tenant:test
+          trade_symbol: SPXW240119C04950000
+          underlying_close_at_expiry: 5000
+          intrinsic_at_expiry: 50
+          gradeable_early_close: true
+          early_close_vs_expiry_delta: -4900
