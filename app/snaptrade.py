@@ -36,7 +36,7 @@ import os
 import threading
 import time
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import quote
 
@@ -3620,6 +3620,10 @@ def _run_sync(user_id, client, *, snap, acc_row, lookback_days, defer_push=False
         activities = []
     else:
         activities = _fetch_activities(client, snap_user_id, snap_secret, snaptrade_account_id, start_date, end_date)
+    # Stamp the request before reading SnapTrade. If two syncs overlap and the
+    # older request returns last, its older generation must not overwrite the
+    # later observation in order_executions.
+    orders_fetched_at = datetime.now(timezone.utc)
     orders = _fetch_sync_orders(client, snap_user_id, snap_secret, snaptrade_account_id)
     # Full UTC fill clocks, one row per executed leg. trade_history still
     # stores the calendar date. Intraday and nightly both reach this line
@@ -3629,6 +3633,7 @@ def _run_sync(user_id, client, *, snap, acc_row, lookback_days, defer_push=False
         account_name=account_name,
         user_id=user_id,
         tenant_id=tenant_id,
+        fetched_at=orders_fetched_at,
     )
     positions = _fetch_positions(client, snap_user_id, snap_secret, snaptrade_account_id)
     option_holdings = _fetch_option_holdings(client, snap_user_id, snap_secret, snaptrade_account_id)
@@ -4240,7 +4245,9 @@ def _order_rows(resp):
     return out
 
 
-def _record_synced_order_executions(orders, *, account_name, user_id, tenant_id):
+def _record_synced_order_executions(
+    orders, *, account_name, user_id, tenant_id, fetched_at=None,
+):
     """Write execution timestamps. Never raises into the seed sync."""
     try:
         from app.order_executions import record_order_executions_safe
@@ -4249,6 +4256,7 @@ def _record_synced_order_executions(orders, *, account_name, user_id, tenant_id)
             account_name=account_name,
             user_id=user_id,
             tenant_id=tenant_id,
+            fetched_at=fetched_at,
         )
     except Exception as exc:
         app.logger.error(

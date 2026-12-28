@@ -292,6 +292,24 @@ def test_duplicate_keys_in_one_batch_collapse_and_a_second_poll_updates():
     assert updated[0]["time_executed"] == datetime(2026, 5, 14, 18, 3, 57, 838061, tzinfo=UTC)
 
 
+def test_older_poll_cannot_replace_a_newer_execution_observation():
+    older = _build(
+        [dict(_NVDA, filled_quantity="60", execution_price="230")],
+        fetched_at=datetime(2026, 5, 14, 19, 0, tzinfo=UTC),
+    ).rows
+    newer = _build(
+        [dict(_NVDA, filled_quantity="98", execution_price="234.026429")],
+        fetched_at=datetime(2026, 5, 14, 19, 15, tzinfo=UTC),
+    ).rows
+
+    merged = apply_execution_upsert(newer, older)
+
+    assert len(merged) == 1
+    assert merged[0]["quantity"] == pytest.approx(98)
+    assert merged[0]["fill_price"] == pytest.approx(234.026429)
+    assert merged[0]["fetched_at"] == datetime(2026, 5, 14, 19, 15, tzinfo=UTC)
+
+
 def test_same_broker_order_id_on_two_tenants_stays_two_rows():
     left = _build([_NVDA]).rows
     right = _build([_NVDA], tenant_id=OTHER_TENANT).rows
@@ -377,6 +395,7 @@ def test_upsert_merges_on_tenant_and_order_id_and_collapses_dupes():
     assert sql == merge_sql(f"ccwj-dbt.{DEV_RAW_DATASET}.order_executions")
     assert "ON T.tenant_id = S.tenant_id" in sql
     assert "T.brokerage_order_id = S.brokerage_order_id" in sql
+    assert "WHEN MATCHED AND S.fetched_at >= T.fetched_at" in sql
     assert "INSERT INTO" not in sql.upper() or "WHEN NOT MATCHED THEN INSERT" in sql
     param = job_config.query_parameters[0]
     assert param.name == "rows"
@@ -562,12 +581,15 @@ def test_backfill_writes_each_account_and_keeps_going_after_a_write_error():
         {"user_id": 8, "tenant_id": OTHER_TENANT, "account_name": "Other"},
     ]
     written = []
+    fetch_started = {}
 
     def fetch(row):
+        fetch_started[row["tenant_id"]] = datetime.now(UTC)
         order = dict(_NVDA, brokerage_order_id=f"order-{row['user_id']}")
         return [order]
 
     def upsert(rows):
+        assert rows[0]["fetched_at"] <= fetch_started[rows[0]["tenant_id"]]
         if rows[0]["tenant_id"] == TENANT:
             raise RuntimeError("write failed")
         written.append(rows)
@@ -618,7 +640,13 @@ def test_run_sync_records_both_paths_and_keeps_history_dates(monkeypatch):
     monkeypatch.setattr(snap, "_ensure_snaptrade_tenant_id", lambda **_k: TENANT)
     monkeypatch.setattr(snap, "_brokerage_authorization_disabled", lambda *_a, **_k: False)
     monkeypatch.setattr(snap, "_fetch_activities", lambda *_a, **_k: [])
-    monkeypatch.setattr(snap, "_fetch_sync_orders", lambda *_a, **_k: [_NVDA])
+    fetch_started = []
+
+    def _orders(*_args, **_kwargs):
+        fetch_started.append(datetime.now(UTC))
+        return [_NVDA]
+
+    monkeypatch.setattr(snap, "_fetch_sync_orders", _orders)
     monkeypatch.setattr(snap, "_fetch_positions", lambda *_a, **_k: [])
     monkeypatch.setattr(snap, "_fetch_option_holdings", lambda *_a, **_k: [])
     monkeypatch.setattr(snap, "_fetch_balances", lambda *_a, **_k: [])
@@ -638,6 +666,7 @@ def test_run_sync_records_both_paths_and_keeps_history_dates(monkeypatch):
 
     for skip_activities in (False, True):
         seen.clear()
+        fetch_started.clear()
         result = snap._run_sync(
             9,
             object(),
@@ -655,6 +684,7 @@ def test_run_sync_records_both_paths_and_keeps_history_dates(monkeypatch):
         assert seen[0][0][0]["time_executed"].endswith("Z")
         assert seen[0][1]["tenant_id"] == TENANT
         assert seen[0][1]["account_name"] == "Paper Book"
+        assert seen[0][1]["fetched_at"] <= fetch_started[0]
         history = result["history_df"]
         assert list(history.columns) == HISTORY_SEED_COLUMNS
         assert history.iloc[0]["Date"] == "05/14/2026"
