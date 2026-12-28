@@ -42,6 +42,7 @@ from app.outcome_units import (
     closing_without_an_open,
     group_vertical_spreads,
     net_collected,
+    split_option_lots,
 )
 from app.pnl_charts import (
     CHART_DATA_ALL_QUERY,
@@ -529,6 +530,19 @@ def _resolve_win_loss(
     if leg_filtered or summary_empty:
         return _wl_from_closed_frames(closed_legs_df, closed_equity_df)
     return int(summary_winners or 0), int(summary_losers or 0)
+
+
+def _split_trade_outcomes_for_held(outcomes):
+    """Split repeated OCC round trips before If-held values are stamped.
+
+    The warehouse exit-quality row is contract-grain. A 0DTE contract can
+    contain several independent round trips on the same date, and each
+    displayed leg needs its own quantity-scaled counterfactual.
+    """
+    split = []
+    for outcome in outcomes or []:
+        split.extend(split_option_lots(outcome))
+    return split
 
 
 def _align_structure_names(strategy_rows, matrices):
@@ -4171,6 +4185,7 @@ def position_detail(symbol):
             option_marks_df,
             label_for=_account_display_for,
         )
+        trade_outcomes = _split_trade_outcomes_for_held(trade_outcomes)
         stamp_held_column(held_charts, trade_outcomes)
         held_charts = expand_held_round_trips(held_charts, trade_outcomes)
     except Exception as exc:

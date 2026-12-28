@@ -396,27 +396,26 @@ def _vertical_meta(row):
 
 
 def _pair_nearest(shorts, longs, metas, rows):
-    """Same completion state, then nearest strike, at one contract count.
+    """Mutually nearest short/long pairs at one contract count.
 
     Two 7730/7735 trades (20 closed, 10 left to expire) are four legs at
     two strikes. Pairing by strike alone can match the 20-lot short with
     the 10-lot long. Mismatched sizes stay separate until partial-spread
-    allocation is modeled. An incomplete placeholder must not steal a
-    completed leg when another completed match exists.
+    allocation is modeled. Distance ties prefer the credit wing, matching
+    the warehouse and If-held grouping. A pair is accepted only when each
+    leg chooses the other; greedy matching can invent structures when a
+    middle long is closer to a different short.
     """
-    unused = set(longs)
     pairs = []
     ordered_shorts = sorted(
         shorts,
         key=lambda index: _vertical_pair_sort_key(index, metas, rows),
     )
     for short_i in ordered_shorts:
-        if not unused:
-            break
         short_k = metas[short_i]["strike"]
         short_q = _abs_num((rows[short_i] or {}).get("quantity"))
         same_size = [
-            j for j in unused
+            j for j in longs
             if abs(_abs_num((rows[j] or {}).get("quantity")) - short_q) < 1e-6
         ]
         if not same_size:
@@ -427,12 +426,35 @@ def _pair_nearest(shorts, longs, metas, rows):
             key=lambda j, _short_k=short_k: (
                 _record_unit_incomplete(rows[j] or {}) != short_incomplete,
                 abs(metas[j]["strike"] - _short_k),
+                _vertical_wing_penalty(metas[short_i], metas[j]),
                 _vertical_pair_sort_key(j, metas, rows),
             ),
         )
-        unused.remove(match)
-        pairs.append((short_i, match))
+        long_q = _abs_num((rows[match] or {}).get("quantity"))
+        same_size_shorts = [
+            j for j in shorts
+            if abs(_abs_num((rows[j] or {}).get("quantity")) - long_q) < 1e-6
+        ]
+        long_incomplete = _record_unit_incomplete(rows[match] or {})
+        back = min(
+            same_size_shorts,
+            key=lambda j: (
+                _record_unit_incomplete(rows[j] or {}) != long_incomplete,
+                abs(metas[j]["strike"] - metas[match]["strike"]),
+                _vertical_wing_penalty(metas[j], metas[match]),
+                _vertical_pair_sort_key(j, metas, rows),
+            ),
+        )
+        if back == short_i:
+            pairs.append((short_i, match))
     return pairs
+
+
+def _vertical_wing_penalty(short_meta, long_meta):
+    """Zero for the protective wing of a credit vertical."""
+    if short_meta["cp"] == "P":
+        return 0 if long_meta["strike"] < short_meta["strike"] else 1
+    return 0 if long_meta["strike"] > short_meta["strike"] else 1
 
 
 def _vertical_pair_sort_key(index, metas, rows):
