@@ -484,7 +484,16 @@ def _stable_account_name(broker_slug: str, account_number_masked: Optional[str])
     ``{Broker} Account``. Mirrors the Schwab pattern (``Schwab ••••5989``)
     so users see a consistent shape across both connectors.
     """
-    broker = (broker_slug or "Broker").strip().title()
+    raw = (broker_slug or "Broker").strip()
+    folded = raw.casefold().replace("_", "-")
+    # ALPACA-PAPER is the SnapTrade slug. Title-casing it keeps the hyphen
+    # ("Alpaca-Paper Account"), which the warehouse reads as broker
+    # ``alpaca-paper`` and routes to the catch-all, skipping Alpaca's
+    # duplicate-fill drop and 100x option repair. Other hyphenated
+    # institution names stay one token on purpose.
+    if folded == "alpaca-paper" or folded.startswith("alpaca-paper "):
+        raw = "Alpaca Paper"
+    broker = raw.title()
     last4 = (account_number_masked or "").strip()[-4:]
     if last4 and last4.isdigit():
         return f"{broker} ••••{last4}"
@@ -1873,11 +1882,28 @@ def snaptrade_accounts_page():
     """
     rows = get_snaptrade_accounts(current_user.id) or []
     groups = _group_accounts_by_connection(rows)
+    csv_accounts = []
+    try:
+        from app.linked_accounts import profile_account_rows
+        from app.models import get_broker_tenants_for_user
+
+        tenant_rows = get_broker_tenants_for_user(current_user.id) or []
+        csv_accounts = [
+            row for row in profile_account_rows(rows, tenant_rows)
+            if row.get("removable")
+        ]
+    except Exception as exc:
+        _log.warning(
+            "CSV-only accounts unavailable on connected accounts for user_id=%s: %s",
+            current_user.id, exc,
+        )
+        csv_accounts = []
     from app.early_broker import early_broker_notice_for_user
     return render_template(
         "snaptrade_accounts.html",
         title="Connected brokerages",
         accounts=rows,
+        csv_accounts=csv_accounts,
         connection_groups=groups,
         any_reconnect_needed=any(g["needs_reconnect"] for g in groups),
         snaptrade_enabled=snaptrade_enabled(),

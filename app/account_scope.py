@@ -46,7 +46,7 @@ _GENERIC_BROKER = re.compile(
     r"^(schwab|fidelity|vanguard|robinhood|alpaca|ibkr|"
     r"interactive brokers|etrade|e\*trade|td ameritrade|webull|"
     r"tastytrade|moomoo|coinbase|tradier|public|chase|"
-    r"wells fargo|merrill|morgan stanley)"
+    r"wells fargo|merrill|morgan stanley|empower)"
     r"(?:\s+paper)?\s+account$",
     re.I,
 )
@@ -213,8 +213,15 @@ def decide_persisted_scope(endpoint, method, args, cookie, owned_ids):
     if _first(args, "scope") == "all":
         return {"action": "clear"}
     # A shared or in-page URL already names the scope. Do not rewrite it
-    # and do not treat it as a new saved choice.
-    if _first(args, "tenants") or _first(args, "tenant") or _first(args, "account"):
+    # and do not treat it as a new saved choice. ``?groups=`` is also an
+    # explicit scope: injecting a saved account subset can intersect the
+    # group down to no tenants and blank the page.
+    if (
+        _first(args, "tenants")
+        or _first(args, "tenant")
+        or _first(args, "account")
+        or _first(args, "groups")
+    ):
         return None
     owned = list(owned_ids or [])
     if len(owned) < 2:

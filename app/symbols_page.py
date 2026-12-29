@@ -119,13 +119,16 @@ def _nav_account_entries():
     try:
         from app.linked_accounts import profile_account_rows
         from app.models import get_broker_tenants_for_user, get_snaptrade_accounts, is_admin
-        from app.routes import _disambiguated_tenant_labels
         from flask_login import current_user
 
         if is_admin(current_user.username):
             return []
+        from app.account_scope import nickname_map
+
         tenant_rows = get_broker_tenants_for_user(current_user.id) or []
-        labels = _disambiguated_tenant_labels(tenant_rows)
+        # Same nickname-only labels as the header picker. Disambiguated
+        # warehouse labels still carry masks and uuid tails.
+        labels = nickname_map(tenant_rows)
         snap = get_snaptrade_accounts(current_user.id) or []
         entries = profile_account_rows(snap, tenant_rows, labels)
     except Exception as exc:

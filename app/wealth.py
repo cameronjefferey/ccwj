@@ -706,7 +706,16 @@ def render_wealth_view():
         "history_coverage": None,
         "history_since": None,
         "error": None,
+        "paper_only": False,
+        "paper_aside": None,
     }
+    try:
+        from app.weekly_review import _paper_book_aside
+        context["paper_only"], context["paper_aside"] = _paper_book_aside(
+            current_user.id, tenant_ids,
+        )
+    except Exception as aside_exc:
+        app.logger.warning("Wealth paper aside failed: %s", aside_exc)
 
     try:
         df = None

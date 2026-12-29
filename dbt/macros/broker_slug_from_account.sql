@@ -39,11 +39,14 @@
 
     SQL expression -> lowercased first whitespace token of the trimmed
     account label. "Schwab Account" -> 'schwab', "Alpaca Paper Account"
-    -> 'alpaca', "Schwab ••••6342" -> 'schwab'. Empty/NULL -> '' (which
+    -> 'alpaca', "Schwab ••••6342" -> 'schwab'. The SnapTrade slug
+    ALPACA-PAPER title-cases to "Alpaca-Paper …"; that hyphen is folded
+    so the row still lands in the Alpaca adapter. Other hyphenated
+    institution names stay one token. Empty/NULL -> '' (which
     falls into the catch-all, never dropped).
 -#}
 {% macro broker_slug_from_account(account_col) -%}
-    lower(split(trim(cast({{ account_col }} as string)), ' ')[safe_offset(0)])
+    lower(split(trim(replace(replace(lower(coalesce(cast({{ account_col }} as string), '')), 'alpaca-paper', 'alpaca paper'), 'alpaca_paper', 'alpaca paper')), ' ')[safe_offset(0)])
 {%- endmacro %}
 
 
