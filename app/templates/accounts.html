@@ -50,10 +50,13 @@
     </div>
     <h1>Account performance</h1>
     <p class="lede">A side-by-side view of every account you've connected &mdash; current value, what's invested, and how realized vs unrealized P&amp;L is trending over time.</p>
+    {% if paper_only %}
+    <p class="lede">These figures are the paper account.</p>
+    {% endif %}
     {% if paper_aside %}
     <p class="lede">Paper account value{% if paper_aside.value is not none %} {% if privacy_mode %}••••{% else %}${{ "{:,.0f}".format(paper_aside.value) }}{% endif %}{% endif %}
         · not in this total ·
-        <a href="{{ scoped_url('accounts', tenants=paper_aside.tenants) }}">Open paper</a>
+        <a href="{{ url_for('accounts', tenants=paper_aside.tenants) }}">Open paper</a>
     </p>
     {% endif %}
 </div>

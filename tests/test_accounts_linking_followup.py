@@ -39,6 +39,8 @@ def test_connected_accounts_lists_csv_only_books_and_counts_them():
     assert "Sync now" not in html
     assert "Disconnect" not in html
     assert "/upload?tenant=manual:manual:7:family" in html
+    assert "No brokerages linked through SnapTrade yet." in html
+    assert "No brokerages connected yet through SnapTrade." not in html
 
 
 def test_connected_accounts_keeps_csv_beside_a_live_broker():
@@ -122,6 +124,74 @@ def test_accounts_views_name_paper_left_out_of_the_real_total():
     assert "not in this total" in PERFORMANCE
     assert "paper_aside" in VALUE
     assert "Open paper" in VALUE
+    assert "These figures are the paper account." in PERFORMANCE
+    assert "These figures are the paper account." in VALUE
+
+
+def _open_paper_href(html):
+    marker = ">Open paper</a>"
+    assert marker in html
+    before = html.split(marker, 1)[0]
+    return before.rsplit('href="', 1)[1].split('"', 1)[0]
+
+
+def _render_accounts_hero(path, template, **extra):
+    from app import app
+
+    ctx = {
+        "paper_aside": {
+            "value": 1200,
+            "tenants": "snaptrade:paper-1",
+            "n": 1,
+            "label": "Paper",
+        },
+        "paper_only": False,
+        "error": "skip-body",
+        "selected_range": "ALL",
+        "selected_account": "",
+        "exclude_transfers": False,
+        "wealth_no_match": False,
+        "summary": None,
+        "accounts": [],
+        "kpis": None,
+    }
+    ctx.update(extra)
+    with app.test_request_context(path):
+        return render_template(template, **ctx)
+
+
+def test_open_paper_links_drop_the_current_group_and_tenant_scope():
+    paper = "tenants=snaptrade:paper-1"
+    cases = (
+        ("/accounts?groups=7", "accounts.html"),
+        ("/accounts?view=value&groups=7", "wealth.html"),
+        ("/accounts?tenant=snaptrade:real-1", "accounts.html"),
+        ("/accounts?view=value&tenant=snaptrade:real-1", "wealth.html"),
+    )
+    for path, template in cases:
+        href = _open_paper_href(_render_accounts_hero(path, template))
+        assert paper in href
+        assert "groups=" not in href
+        assert "tenant=" not in href
+
+
+def test_paper_only_accounts_views_say_the_figures_are_paper():
+    perf = _render_accounts_hero(
+        "/accounts?tenants=snaptrade:paper-1",
+        "accounts.html",
+        paper_aside=None,
+        paper_only=True,
+    )
+    value = _render_accounts_hero(
+        "/accounts?view=value&tenants=snaptrade:paper-1",
+        "wealth.html",
+        paper_aside=None,
+        paper_only=True,
+    )
+    assert "These figures are the paper account." in perf
+    assert "These figures are the paper account." in value
+    assert "Open paper" not in perf
+    assert "Open paper" not in value
 
 
 def test_performance_kpis_stack_on_a_phone():
