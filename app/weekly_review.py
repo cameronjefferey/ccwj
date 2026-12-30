@@ -5389,16 +5389,43 @@ _OPEN_OPTION_ACTIONS = frozenset({
 })
 
 
+_CLOSE_OPTION_ACTIONS = frozenset({
+    "option_buy_to_close", "option_sell_to_close",
+})
+
+
+def _contract_day_counts(trade_rows):
+    """Open, close, and settlement counts per same-day contract."""
+    counts = {}
+    for row in trade_rows:
+        key = _same_day_contract_key(row)
+        if not key:
+            continue
+        slot = counts.setdefault(key, {"open": 0, "close": 0, "settle": 0})
+        action = row.get("action")
+        if action in _OPEN_OPTION_ACTIONS:
+            slot["open"] += 1
+        elif action in _CLOSE_OPTION_ACTIONS:
+            slot["close"] += 1
+        elif action in _SETTLEMENT_ACTIONS:
+            slot["settle"] += 1
+    return counts
+
+
 def _group_day_open_and_settle(trade_rows):
     """Same-day open + expiry/assignment/exercise of one contract → one row.
 
     A Friday 0DTE covered call is one event (wrote it, it expired), not
-    Sold-to-open then a second Expired line. Rolls already grouped
-    different-strike pairs; this catches the same-OCC remainder.
+    Sold-to-open then a second Expired line. Merge only when that contract
+    has exactly one open and one settlement that day and no close. A
+    reopen after a close stays its own open, so the expiry cannot attach
+    to the wrong round. Rolls already grouped different-strike pairs;
+    this catches the same-OCC remainder.
     """
     if not trade_rows:
         return trade_rows
     settle = _SETTLEMENT_ACTIONS
+    day_counts = _contract_day_counts(trade_rows)
     used = set()
     out = []
     for i, row in enumerate(trade_rows):
@@ -5414,6 +5441,14 @@ def _group_day_open_and_settle(trade_rows):
             continue
         key = _same_day_contract_key(row)
         if not key:
+            out.append(row)
+            continue
+        counts = day_counts.get(key) or {}
+        if not (
+            counts.get("open") == 1
+            and counts.get("settle") == 1
+            and counts.get("close") == 0
+        ):
             out.append(row)
             continue
         match_idx = None
@@ -5517,6 +5552,7 @@ def _spread_leg_meta(row):
         return None
     tid = str(row.get("tenant_id") or "").strip()
     scope = ("t", tid) if tid else ("a", str(row.get("account") or ""))
+    strategy = str(row.get("strategy") or "").strip()
     return {
         "side": side,
         "qty": qty,
@@ -5524,6 +5560,7 @@ def _spread_leg_meta(row):
         "cp": ident["cp"],
         "expiry": ident["expiry"],
         "root": ident["root"],
+        "strategy": strategy,
         "key": (
             scope,
             _option_root_match_key(ident["root"]),
@@ -5532,6 +5569,41 @@ def _spread_leg_meta(row):
             phase,
         ),
     }
+
+
+# Strategy-table labels that are one contract, not a vertical. A short
+# call and a long call five points apart stay two scalps when the
+# classification already named them that way.
+_SINGLE_LEG_STRATEGIES = frozenset({
+    "Long Call", "Long Put", "Naked Call", "Cash-Secured Put",
+    "Covered Call", "Partially Covered Call", "Protective Put",
+    "Poor Man Covered Call", "Poor Man's Covered Call",
+})
+
+
+def _spread_legs_may_pair(left, right):
+    """False when classification already marked either leg as single-leg.
+
+    A live fill the warehouse has not classified yet has a blank
+    strategy. That blank may still pair with another blank or with a
+    spread label, using the same strike and size rules. It may not pair
+    with a leg the strategy table already called Long Call, Naked Call,
+    or another single-leg trade.
+    """
+    for meta in (left, right):
+        if (meta or {}).get("strategy") in _SINGLE_LEG_STRATEGIES:
+            return False
+    return True
+
+
+def _spread_pair_cash(row, side):
+    """Cash used to break a strike tie. Opens use fill cash; closes use realized."""
+    realized = _finite_or_none((row or {}).get("realized_pnl"))
+    cash = float((row or {}).get("cash_amount") or 0)
+    figure = realized if realized is not None else cash
+    if side == "short":
+        return -figure
+    return figure
 
 
 _SPREAD_SETTLE_RANK = {
@@ -5646,14 +5718,16 @@ def _group_day_spreads(trade_rows):
                 continue
             if other["strike"] == meta["strike"]:
                 continue
+            if not _spread_legs_may_pair(meta, other):
+                continue
             candidates.append((
                 abs(other["strike"] - meta["strike"]),
+                _spread_pair_cash(trade_rows[i], "short"),
+                _spread_pair_cash(trade_rows[j], "long"),
                 meta["strike"],
                 other["strike"],
                 str(trade_rows[i].get("trade_symbol") or ""),
                 str(trade_rows[j].get("trade_symbol") or ""),
-                float(trade_rows[i].get("cash_amount") or 0),
-                float(trade_rows[j].get("cash_amount") or 0),
                 i,
                 j,
             ))
@@ -7678,12 +7752,25 @@ SELECT
     c.underlying_symbol, c.description, c.quantity, c.price, c.amount,
     c.fees, c.instrument_type, c.option_expiry, c.realized_pnl,
     c.direction,
-    l.open_date AS leg_open_date
+    l.open_date AS leg_open_date,
+    s.strategy
 FROM combined c
 LEFT JOIN legs l
     ON (c.tenant_id IS NOT DISTINCT FROM l.tenant_id)
    AND UPPER(TRIM(c.underlying_symbol)) = UPPER(TRIM(l.symbol))
    AND l.rn = 1
+LEFT JOIN (
+    SELECT
+        tenant_id,
+        trade_symbol,
+        ANY_VALUE(strategy) AS strategy
+    FROM `ccwj-dbt.analytics.int_strategy_classification`
+    WHERE trade_symbol IS NOT NULL
+      {tenant_filter}
+    GROUP BY 1, 2
+) s
+    ON (c.tenant_id IS NOT DISTINCT FROM s.tenant_id)
+   AND c.trade_symbol = s.trade_symbol
 ORDER BY c.underlying_symbol, ABS(c.amount) DESC
 """
 
@@ -8055,6 +8142,12 @@ def _split_day_fills(trades_df, label_map=None, tag_rows=None, anchor=None):
             "account": label_map.get(tenant_id, str(r.get("account") or "")),
             "is_option": action.startswith("option_"),
             "direction": direction,
+            "strategy": (
+                ""
+                if "strategy" not in getattr(r, "index", ())
+                or pd.isna(r.get("strategy"))
+                else str(r.get("strategy") or "").strip()
+            ),
             "leg_open_date": _coerce_date(r.get("leg_open_date")),
             "trade_date": trade_date,
         }

@@ -3186,11 +3186,9 @@ class TestSplitDayFills:
             float(t["realized_pnl"]) for t in out["trades"]
             if t.get("realized_pnl") is not None
         ), 2)
-        if "realized_pnl" in df.columns:
-            leg_gl = round(sum(
-                float(x) for x in df["realized_pnl"] if pd.notna(x)
-            ), 2)
-            assert grouped_gl == leg_gl
+        # A contract that both closed and expired the same day keeps one
+        # realized result. The grouped rows must match that displayed total.
+        assert grouped_gl == round(float(out.get("net_gl") or 0), 2)
         seen = []
         for trade in out["trades"]:
             if trade.get("is_spread"):
@@ -3277,6 +3275,132 @@ class TestSplitDayFills:
             seen.add(labels)
             self._assert_spread_invariants(self._spread_legs(order), out)
         assert len(seen) == 1
+
+    def test_two_round_credit_spread_is_stable_for_every_row_order(self):
+        """Open, close, reopen, expire. Round cash must not follow row order."""
+        import itertools
+
+        day = date(2026, 8, 28)
+        rows = [
+            dict(action="option_sell_to_open", trade_symbol="SPXW260828C07650000",
+                 underlying_symbol="SPXW", quantity=10, amount=2000.0,
+                 instrument_type="Call", trade_date=day, option_expiry=day,
+                 direction="Sold", strategy="Call Spread"),
+            dict(action="option_buy_to_open", trade_symbol="SPXW260828C07655000",
+                 underlying_symbol="SPXW", quantity=10, amount=-800.0,
+                 instrument_type="Call", trade_date=day, option_expiry=day,
+                 direction="Bought", strategy="Call Spread"),
+            dict(action="option_buy_to_close", trade_symbol="SPXW260828C07650000",
+                 underlying_symbol="SPXW", quantity=10, amount=-400.0,
+                 realized_pnl=1600.0, instrument_type="Call", trade_date=day,
+                 option_expiry=day, direction="Sold", strategy="Call Spread"),
+            dict(action="option_sell_to_close", trade_symbol="SPXW260828C07655000",
+                 underlying_symbol="SPXW", quantity=10, amount=100.0,
+                 realized_pnl=-700.0, instrument_type="Call", trade_date=day,
+                 option_expiry=day, direction="Bought", strategy="Call Spread"),
+            dict(action="option_sell_to_open", trade_symbol="SPXW260828C07650000",
+                 underlying_symbol="SPXW", quantity=10, amount=1500.0,
+                 instrument_type="Call", trade_date=day, option_expiry=day,
+                 direction="Sold", strategy="Call Spread"),
+            dict(action="option_buy_to_open", trade_symbol="SPXW260828C07655000",
+                 underlying_symbol="SPXW", quantity=10, amount=-500.0,
+                 instrument_type="Call", trade_date=day, option_expiry=day,
+                 direction="Bought", strategy="Call Spread"),
+            dict(action="option_expired", trade_symbol="SPXW260828C07650000",
+                 underlying_symbol="SPXW", quantity=10, amount=0.0,
+                 realized_pnl=1500.0, instrument_type="Call", trade_date=day,
+                 option_expiry=day, direction="Sold", strategy="Call Spread"),
+            dict(action="option_expired", trade_symbol="SPXW260828C07655000",
+                 underlying_symbol="SPXW", quantity=10, amount=0.0,
+                 realized_pnl=-500.0, instrument_type="Call", trade_date=day,
+                 option_expiry=day, direction="Bought", strategy="Call Spread"),
+        ]
+        expected = None
+        for order in itertools.permutations(rows):
+            df = self._spread_legs(order)
+            out = _split_day_fills(df)
+            snapshot = tuple(sorted(
+                (
+                    t.get("verb"),
+                    t.get("spread_label"),
+                    t.get("cash_amount"),
+                    t.get("amount"),
+                    t.get("realized_pnl"),
+                )
+                for t in out["trades"]
+            ))
+            if expected is None:
+                expected = snapshot
+                assert out["count"] == 4
+                assert out["fill_count"] == 8
+                # Same-day close and expiry of one contract keep one realized
+                # result. The grouped cash still adds to the ungrouped fills.
+                assert out["net_gl"] == 1000.0
+                assert out["net_cash"] == 1900.0
+                sold = sorted(
+                    t["cash_amount"] for t in out["trades"] if t["verb"] == "Sold spread"
+                )
+                assert sold == [1000.0, 1200.0]
+                closed = next(t for t in out["trades"] if t["verb"] == "Closed spread")
+                assert closed["cash_amount"] == -300.0
+                expired = next(t for t in out["trades"] if t["verb"] == "Expired")
+                assert expired["cash_amount"] == 0.0
+                assert expired["realized_pnl"] == 1000.0
+                assert all(t.get("is_spread") for t in out["trades"])
+                assert all("7650/7655C spread" in t["spread_label"] for t in out["trades"])
+            assert snapshot == expected
+            self._assert_spread_invariants(df, out)
+
+    def test_single_leg_classification_does_not_pair_a_spread(self):
+        classified = self._spread_legs([
+            dict(action="option_sell_to_open", trade_symbol="SPY260918C00500000",
+                 underlying_symbol="SPY", quantity=1, amount=200.0,
+                 instrument_type="Call", strategy="Naked Call"),
+            dict(action="option_buy_to_open", trade_symbol="SPY260918C00505000",
+                 underlying_symbol="SPY", quantity=1, amount=-80.0,
+                 instrument_type="Call", strategy="Long Call"),
+        ])
+        out = _split_day_fills(classified)
+        assert out["count"] == 2
+        assert all(not t.get("is_spread") for t in out["trades"])
+        self._assert_spread_invariants(classified, out)
+
+        unclassified = self._spread_legs([
+            dict(action="option_sell_to_open", trade_symbol="SPY260918C00500000",
+                 underlying_symbol="SPY", quantity=1, amount=200.0,
+                 instrument_type="Call"),
+            dict(action="option_buy_to_open", trade_symbol="SPY260918C00505000",
+                 underlying_symbol="SPY", quantity=1, amount=-80.0,
+                 instrument_type="Call"),
+        ])
+        live = _split_day_fills(unclassified)
+        assert live["count"] == 1
+        assert live["trades"][0]["is_spread"] is True
+
+        mixed = self._spread_legs([
+            dict(action="option_sell_to_open", trade_symbol="SPY260918C00500000",
+                 underlying_symbol="SPY", quantity=1, amount=200.0,
+                 instrument_type="Call", strategy="Naked Call"),
+            dict(action="option_buy_to_open", trade_symbol="SPY260918C00505000",
+                 underlying_symbol="SPY", quantity=1, amount=-80.0,
+                 instrument_type="Call"),
+        ])
+        mixed_out = _split_day_fills(mixed)
+        assert mixed_out["count"] == 2
+        assert all(not t.get("is_spread") for t in mixed_out["trades"])
+
+        spreads = self._spread_legs([
+            dict(action="option_sell_to_open", trade_symbol="SPY260918C00500000",
+                 underlying_symbol="SPY", quantity=1, amount=200.0,
+                 instrument_type="Call", strategy="Call Spread"),
+            dict(action="option_buy_to_open", trade_symbol="SPY260918C00505000",
+                 underlying_symbol="SPY", quantity=1, amount=-80.0,
+                 instrument_type="Call", strategy="Call Spread"),
+        ])
+        paired = _split_day_fills(spreads)
+        assert paired["count"] == 1
+        assert paired["trades"][0]["verb"] == "Sold spread"
+        assert "int_strategy_classification" in DAY_TRADES_QUERY
 
     def test_spread_legs_do_not_pair_across_account_expiry_or_type(self):
         df = self._spread_legs([
