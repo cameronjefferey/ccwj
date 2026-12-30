@@ -497,6 +497,27 @@ class TestBuildTodayMovers:
         result = _build_today_movers(None, options_moves_df=opt, dividends_df=div)
         assert result["dividends_impact"] == 50.0
 
+    def test_dividends_without_movers_stay_on_the_session_date(self):
+        div = pd.DataFrame([
+            {"symbol": "JEPI", "trade_date": date(2026, 5, 18), "amount": 50.0},
+            {"symbol": "JEPI", "trade_date": date(2026, 5, 11), "amount": 42.0},
+        ])
+        stale = _build_today_movers(
+            None, dividends_df=div, session_date=date(2026, 5, 18),
+        )
+        assert stale["dividends"] == [{"symbol": "JEPI", "amount": 50.0}]
+        older_only = _build_today_movers(
+            None,
+            dividends_df=pd.DataFrame([
+                {"symbol": "JEPI", "trade_date": date(2026, 5, 11), "amount": 42.0},
+            ]),
+            session_date=date(2026, 5, 18),
+        )
+        assert older_only["dividends"] == []
+        assert older_only["dividends_impact"] == 0.0
+        no_session = _build_today_movers(None, dividends_df=div)
+        assert no_session["dividends"] == []
+
     def test_splits_winners_and_losers(self):
         df = pd.DataFrame([
             {"symbol": "AAPL", "shares": 100, "current_value": 17000,
@@ -2090,6 +2111,20 @@ class TestFormatTradeContract:
     def test_unparseable_returns_compacted_raw(self):
         assert _format_trade_contract("WEIRD VALUE", "X") == "WEIRD VALUE"
 
+    def test_compact_warehouse_symbol_formats(self):
+        from app.weekly_review import _parse_occ
+
+        anchor = date(2026, 6, 1)
+        assert _format_trade_contract("ASTS260605C00102000", "ASTS", anchor) == "ASTS Jun 5 $102 Call"
+        assert _format_trade_contract("BE260605P00285000", "BE", anchor) == "BE Jun 5 $285 Put"
+        parsed = _parse_occ("SPXW261230C07650000")
+        assert parsed["root"] == "SPXW"
+        assert parsed["strike"] == 7650.0
+        assert parsed["cp"] == "C"
+        digit = _parse_occ("ABC1261230P00100000")
+        assert digit["root"] == "ABC1"
+        assert digit["option_type"] == "Put"
+
     def test_empty_returns_symbol(self):
         assert _format_trade_contract("", "AAPL") == "AAPL"
         assert _format_trade_contract(None, "AAPL") == "AAPL"
@@ -3138,6 +3173,193 @@ class TestSplitDayFills:
         cash = {t["spread_label"]: t["cash_amount"] for t in out["trades"]}
         assert cash["10× 7650/7655C spread"] == 1426.0
         assert cash["10× 7730/7735C spread"] == 900.0
+
+    def _spread_legs(self, rows):
+        return pd.DataFrame([self._row(**row) for row in rows])
+
+    def _assert_spread_invariants(self, df, out):
+        assert out["fill_count"] == len(df)
+        grouped_cash = round(sum(float(t.get("cash_amount") or 0) for t in out["trades"]), 2)
+        leg_cash = round(sum(float(x or 0) for x in df["amount"]), 2)
+        assert grouped_cash == leg_cash
+        grouped_gl = round(sum(
+            float(t["realized_pnl"]) for t in out["trades"]
+            if t.get("realized_pnl") is not None
+        ), 2)
+        if "realized_pnl" in df.columns:
+            leg_gl = round(sum(
+                float(x) for x in df["realized_pnl"] if pd.notna(x)
+            ), 2)
+            assert grouped_gl == leg_gl
+        seen = []
+        for trade in out["trades"]:
+            if trade.get("is_spread"):
+                seen.append(trade.get("spread_label"))
+            else:
+                seen.append(trade.get("trade_symbol"))
+        assert len(out["trades"]) == len(seen)
+
+    def test_compact_call_and_put_spreads_pair(self):
+        calls = self._spread_legs([
+            dict(action="option_sell_to_open", trade_symbol="SPXW260828C07650000",
+                 underlying_symbol="SPXW", quantity=10, amount=7758.0, instrument_type="Call"),
+            dict(action="option_buy_to_open", trade_symbol="SPXW260828C07655000",
+                 underlying_symbol="SPXW", quantity=10, amount=-6332.0, instrument_type="Call"),
+        ])
+        puts = self._spread_legs([
+            dict(action="option_sell_to_open", trade_symbol="SPY260918P00400000",
+                 underlying_symbol="SPY", quantity=1, amount=100.0, instrument_type="Put"),
+            dict(action="option_buy_to_open", trade_symbol="SPY260918P00395000",
+                 underlying_symbol="SPY", quantity=1, amount=-400.0, instrument_type="Put"),
+        ])
+        call_out = _split_day_fills(calls)
+        put_out = _split_day_fills(puts)
+        assert call_out["count"] == 1 and call_out["trades"][0]["is_spread"]
+        assert "7650/7655C spread" in call_out["trades"][0]["spread_label"]
+        assert put_out["count"] == 1 and put_out["trades"][0]["is_spread"]
+        assert "400/395P spread" in put_out["trades"][0]["spread_label"] or "395/400P spread" in put_out["trades"][0]["spread_label"]
+        self._assert_spread_invariants(calls, call_out)
+        self._assert_spread_invariants(puts, put_out)
+
+    def test_closest_pair_does_not_cross_two_call_spreads(self):
+        rows = [
+            dict(action="option_sell_to_open", trade_symbol="SPXW260828C07700000",
+                 underlying_symbol="SPXW", quantity=1, amount=800.0, instrument_type="Call"),
+            dict(action="option_buy_to_open", trade_symbol="SPXW260828C07750000",
+                 underlying_symbol="SPXW", quantity=1, amount=-200.0, instrument_type="Call"),
+            dict(action="option_sell_to_open", trade_symbol="SPXW260828C07720000",
+                 underlying_symbol="SPXW", quantity=1, amount=500.0, instrument_type="Call"),
+            dict(action="option_buy_to_open", trade_symbol="SPXW260828C07725000",
+                 underlying_symbol="SPXW", quantity=1, amount=-350.0, instrument_type="Call"),
+        ]
+        import itertools
+        expected = {"1× 7700/7750C spread", "1× 7720/7725C spread"}
+        for order in itertools.permutations(rows):
+            df = self._spread_legs(order)
+            out = _split_day_fills(df)
+            labels = {t["spread_label"] for t in out["trades"]}
+            assert labels == expected
+            self._assert_spread_invariants(df, out)
+
+    def test_original_two_verticals_survive_a_shuffle(self):
+        rows = [
+            dict(action="option_sell_to_open", trade_symbol="SPXW260828C07650000",
+                 underlying_symbol="SPXW", quantity=10, amount=7758.0, instrument_type="Call"),
+            dict(action="option_buy_to_open", trade_symbol="SPXW260828C07735000",
+                 underlying_symbol="SPXW", quantity=10, amount=-4200.0, instrument_type="Call"),
+            dict(action="option_buy_to_open", trade_symbol="SPXW260828C07655000",
+                 underlying_symbol="SPXW", quantity=10, amount=-6332.0, instrument_type="Call"),
+            dict(action="option_sell_to_open", trade_symbol="SPXW260828C07730000",
+                 underlying_symbol="SPXW", quantity=10, amount=5100.0, instrument_type="Call"),
+        ]
+        import itertools
+        expected = {"10× 7650/7655C spread", "10× 7730/7735C spread"}
+        for order in itertools.permutations(rows):
+            out = _split_day_fills(self._spread_legs(order))
+            assert {t["spread_label"] for t in out["trades"]} == expected
+
+    def test_equal_distance_ties_do_not_depend_on_fill_order(self):
+        rows = [
+            dict(action="option_sell_to_open", trade_symbol="SPY260918C00500000",
+                 underlying_symbol="SPY", quantity=1, amount=300.0, instrument_type="Call"),
+            dict(action="option_sell_to_open", trade_symbol="SPY260918C00520000",
+                 underlying_symbol="SPY", quantity=1, amount=200.0, instrument_type="Call"),
+            dict(action="option_buy_to_open", trade_symbol="SPY260918C00510000",
+                 underlying_symbol="SPY", quantity=1, amount=-150.0, instrument_type="Call"),
+            dict(action="option_buy_to_open", trade_symbol="SPY260918C00530000",
+                 underlying_symbol="SPY", quantity=1, amount=-80.0, instrument_type="Call"),
+        ]
+        import itertools
+        seen = set()
+        for order in itertools.permutations(rows):
+            out = _split_day_fills(self._spread_legs(order))
+            labels = tuple(sorted(t["spread_label"] for t in out["trades"]))
+            seen.add(labels)
+            self._assert_spread_invariants(self._spread_legs(order), out)
+        assert len(seen) == 1
+
+    def test_spread_legs_do_not_pair_across_account_expiry_or_type(self):
+        df = self._spread_legs([
+            dict(action="option_sell_to_open", trade_symbol="SPY260918C00500000",
+                 underlying_symbol="SPY", quantity=1, amount=200.0, instrument_type="Call",
+                 tenant_id="snaptrade:aaa"),
+            dict(action="option_buy_to_open", trade_symbol="SPY260918C00505000",
+                 underlying_symbol="SPY", quantity=1, amount=-80.0, instrument_type="Call",
+                 tenant_id="snaptrade:bbb"),
+            dict(action="option_sell_to_open", trade_symbol="SPY260925C00500000",
+                 underlying_symbol="SPY", quantity=1, amount=180.0, instrument_type="Call"),
+            dict(action="option_buy_to_open", trade_symbol="SPY260918P00500000",
+                 underlying_symbol="SPY", quantity=1, amount=-90.0, instrument_type="Put"),
+        ])
+        out = _split_day_fills(df)
+        assert out["count"] == 4
+        assert all(not t.get("is_spread") for t in out["trades"])
+        self._assert_spread_invariants(df, out)
+
+    def test_unmatched_spread_quantity_and_lone_legs_stay_single(self):
+        mismatch = self._spread_legs([
+            dict(action="option_sell_to_open", trade_symbol="SPY260918C00500000",
+                 underlying_symbol="SPY", quantity=20, amount=6000.0, instrument_type="Call"),
+            dict(action="option_buy_to_open", trade_symbol="SPY260918C00505000",
+                 underlying_symbol="SPY", quantity=10, amount=-1000.0, instrument_type="Call"),
+        ])
+        lone = self._spread_legs([
+            dict(action="option_sell_to_open", trade_symbol="SPY260918C00500000",
+                 underlying_symbol="SPY", quantity=1, amount=200.0, instrument_type="Call"),
+        ])
+        out = _split_day_fills(mismatch)
+        assert out["count"] == 2
+        assert all(not t.get("is_spread") for t in out["trades"])
+        self._assert_spread_invariants(mismatch, out)
+        lone_out = _split_day_fills(lone)
+        assert lone_out["count"] == 1
+        assert not lone_out["trades"][0].get("is_spread")
+
+    def test_compact_roll_and_open_settle_keep_the_same_totals(self):
+        roll = pd.DataFrame([
+            self._jpm("option_buy_to_close", "JPM260821C00300000", -120),
+            self._jpm("option_sell_to_open", "JPM260828C00305000", 180),
+        ])
+        rolled = _split_day_fills(roll)
+        assert rolled["roll_count"] == 1
+        assert rolled["count"] == 1
+        assert rolled["trades"][0]["cash_amount"] == 60.0
+        padded = _split_day_fills(pd.DataFrame([
+            self._jpm("option_buy_to_close", "JPM   260821C00300000", -120),
+            self._jpm("option_sell_to_open", "JPM   260828C00305000", 180),
+        ]))
+        assert padded["trades"][0]["cash_amount"] == rolled["trades"][0]["cash_amount"]
+
+        day = date(2026, 8, 28)
+        settle = pd.DataFrame([
+            self._row(
+                action="option_sell_to_open", trade_symbol="NVDA260828C00230000",
+                underlying_symbol="NVDA", quantity=1, price=6.16, amount=616.33,
+                instrument_type="Call", trade_date=day, option_expiry=day,
+            ),
+            self._row(
+                action="option_expired", trade_symbol="NVDA260828C00230000",
+                underlying_symbol="NVDA", quantity=1, price=None, amount=0.0,
+                realized_pnl=616.33, instrument_type="Call",
+                trade_date=day, option_expiry=day,
+            ),
+        ])
+        settled = _split_day_fills(settle)
+        assert settled["count"] == 1
+        assert settled["trades"][0]["verb"] == "Expired"
+        assert settled["net_gl"] == 616.33
+        assert settled["trades"][0]["cash_amount"] == 616.33
+
+        ambiguous = pd.DataFrame([
+            self._jpm("option_buy_to_close", "JPM260821C00300000", -120),
+            self._jpm("option_buy_to_close", "JPM260821C00310000", -90),
+            self._jpm("option_sell_to_open", "JPM260828C00305000", 180),
+            self._jpm("option_sell_to_open", "JPM260828C00315000", 140),
+        ])
+        amb = _split_day_fills(ambiguous)
+        assert amb["roll_count"] == 0
+        assert amb["count"] == 4
+        assert round(sum(float(t.get("cash_amount") or 0) for t in amb["trades"]), 2) == 110.0
 
     def test_iron_condor_stays_two_spreads(self):
         df = pd.DataFrame([

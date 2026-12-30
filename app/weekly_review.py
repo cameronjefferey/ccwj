@@ -3786,7 +3786,7 @@ def _option_mover_tile(opt):
 
 def _build_today_movers(today_moves_df, account_total_value=None,
                         options_moves_df=None, dividends_df=None,
-                        option_fills_df=None):
+                        option_fills_df=None, session_date=None):
     """Today's biggest $ moves on currently-held symbols.
 
     Stocks (price × shares) and options (MTM drift + same-day realizations)
@@ -3836,7 +3836,9 @@ def _build_today_movers(today_moves_df, account_total_value=None,
                 "today_close": round(float(r.get("today_close") or 0), 2),
             })
 
-    extras = _today_options_and_divs(options_moves_df, dividends_df, as_of)
+    extras = _today_options_and_divs(
+        options_moves_df, dividends_df, as_of, session_date=session_date,
+    )
     as_of = as_of or extras.pop("options_as_of", None)
     extras.pop("options_as_of", None)
     extras["options"], extras["options_impact"], lot_as_of = (
@@ -3994,14 +3996,22 @@ def _rollup_option_moves(df):
     return opts, opt_as_of
 
 
-def _today_options_and_divs(options_moves_df, dividends_df, equity_as_of):
+def _session_iso(value):
+    """``YYYY-MM-DD`` for a session date, or None."""
+    day = _coerce_date(value)
+    return day.isoformat() if day else None
+
+
+def _today_options_and_divs(options_moves_df, dividends_df, equity_as_of,
+                            session_date=None):
     """Option day-moves + dividends-paid-today sub-blocks for the movers card.
 
     ``equity_as_of`` (ISO date of the equity movers' close pair) anchors
     which dividend events count as "today" — on a weekend page load the
     equity movers show Friday's move, so Friday's dividends match. When
     there is no equity as-of (options-only scope) we use the latest
-    option-mart date, falling back to the newest dividend date.
+    option-mart date. With neither, only dividends on ``session_date``
+    count. A dividend from earlier in the 10-day fetch is not "paid today".
 
     Option rows stay on that same date. ``TODAY_OPTIONS_MOVES_QUERY``
     keeps the latest mart row at or before ``@as_of``, so a symbol with
@@ -4032,14 +4042,15 @@ def _today_options_and_divs(options_moves_df, dividends_df, equity_as_of):
         out["options_as_of"] = anchor if opts else None
 
     if dividends_df is not None and not dividends_df.empty:
-        anchor = equity_as_of or opt_as_of
+        anchor = equity_as_of or opt_as_of or _session_iso(session_date)
         df = dividends_df.copy()
         df["amount"] = pd.to_numeric(df["amount"], errors="coerce").fillna(0)
         df["_iso"] = df["trade_date"].map(
             lambda d: d.isoformat() if hasattr(d, "isoformat") else str(d)[:10])
-        if anchor is None:
-            anchor = df["_iso"].max()
-        todays = df[df["_iso"] == anchor]
+        if not anchor:
+            todays = df.iloc[0:0]
+        else:
+            todays = df[df["_iso"] == anchor]
         divs = [
             {"symbol": str(r.get("symbol") or ""),
              "amount": round(float(r.get("amount") or 0), 2)}
@@ -5077,7 +5088,13 @@ def _build_upcoming_dividends(div_df, today=None, calendar_df=None):
     return out
 
 
-_OSI_RE = __import__("re").compile(r"^(?P<root>[A-Z]+)\s+(?P<y>\d{2})(?P<m>\d{2})(?P<d>\d{2})(?P<cp>[CP])(?P<strike>\d{8})$")
+# Warehouse trade_symbol is compact (SPXW261230C07650000). Schwab CSV
+# pads the root (SPXW  261230C07650000). Whitespace is optional. The
+# YYMMDD+C/P+strike tail is fixed width, so the root is whatever sits
+# in front of it — letters, and digits when a root has them.
+_OSI_RE = __import__("re").compile(
+    r"^(?P<root>[A-Z][A-Z0-9]*)\s*(?P<y>\d{2})(?P<m>\d{2})(?P<d>\d{2})(?P<cp>[CP])(?P<strike>\d{8})$"
+)
 
 
 def _format_trade_contract(trade_symbol, symbol, anchor=None):
@@ -5093,18 +5110,12 @@ def _format_trade_contract(trade_symbol, symbol, anchor=None):
     if not ts:
         return str(symbol or "")
     compact = " ".join(ts.split())
-    m = _OSI_RE.match(compact)
-    if m:
-        import datetime as _dt
-        try:
-            exp = _dt.date(2000 + int(m.group("y")), int(m.group("m")), int(m.group("d")))
-            exp_s = _session_date_label(exp, "short", anchor)
-        except ValueError:
-            exp_s = ""
-        strike = int(m.group("strike")) / 1000.0
-        strike_s = f"${strike:,.2f}".rstrip("0").rstrip(".")
-        kind = "Call" if m.group("cp") == "C" else "Put"
-        parts = [m.group("root")]
+    parsed = _parse_occ(ts)
+    if parsed:
+        exp_s = _session_date_label(parsed["expiry"], "short", anchor)
+        strike_s = f"${parsed['strike']:,.2f}".rstrip("0").rstrip(".")
+        kind = parsed["option_type"]
+        parts = [parsed["root"]]
         if exp_s:
             parts.append(exp_s)
         parts.append(strike_s)
@@ -5116,9 +5127,14 @@ def _format_trade_contract(trade_symbol, symbol, anchor=None):
 
 
 def _parse_occ(trade_symbol):
-    """OSI core → {option_type, strike, expiry} or None."""
-    ts = " ".join(str(trade_symbol or "").split())
+    """OSI core → {root, option_type, strike, expiry, cp} or None.
+
+    Accepts the compact warehouse form and the padded Schwab form.
+    """
+    ts = " ".join(str(trade_symbol or "").upper().split())
     m = _OSI_RE.match(ts)
+    if not m:
+        m = _OSI_RE.match(ts.replace(" ", ""))
     if not m:
         return None
     try:
@@ -5126,6 +5142,8 @@ def _parse_occ(trade_symbol):
     except ValueError:
         return None
     return {
+        "root": m.group("root"),
+        "cp": m.group("cp"),
         "option_type": "Call" if m.group("cp") == "C" else "Put",
         "strike": int(m.group("strike")) / 1000.0,
         "expiry": exp,
@@ -5479,13 +5497,7 @@ def _occ_identity(trade_symbol):
     parsed = _parse_occ(trade_symbol)
     if not parsed:
         return None
-    match = _OSI_RE.match(" ".join(str(trade_symbol or "").split()))
-    if not match:
-        return None
-    out = dict(parsed)
-    out["root"] = match.group("root")
-    out["cp"] = match.group("cp")
-    return out
+    return dict(parsed)
 
 
 def _spread_leg_meta(row):
@@ -5610,32 +5622,22 @@ def _group_day_spreads(trade_rows):
     """Pair opposite sides of one vertical into a single trade.
 
     A same-day short and long of the same call or put, same expiry, same
-    size, different strikes, same account, is one spread. Each short
-    takes the nearest unused long of that size, the same rule movers
-    use, so fill order cannot cross-pair two verticals. Rolls stay
-    rolls. A 20-lot does not pair with a 10-lot. An iron condor stays a
-    call spread plus a put spread. Settlement rows with no side stay
-    separate rather than guessing short vs long.
+    size, different strikes, same account, is one spread. The globally
+    closest unused short/long pair is joined first, so 7700/7750 beside
+    7720/7725 cannot cross into 7700/7725. Tie-breaks use strikes and
+    symbols, not fill order. Rolls stay rolls. A 20-lot does not pair
+    with a 10-lot. An iron condor stays a call spread plus a put spread.
+    Settlement rows with no side stay separate rather than guessing
+    short vs long.
     """
     if not trade_rows:
         return trade_rows
     metas = [_spread_leg_meta(row) for row in trade_rows]
-    unused = set(range(len(trade_rows)))
-    partner = {}
-    shorts = [
-        i for i, meta in enumerate(metas)
-        if meta and meta["side"] == "short"
-    ]
-    shorts.sort(key=lambda i: (metas[i]["strike"], i))
-    for i in shorts:
-        if i not in unused:
+    candidates = []
+    for i, meta in enumerate(metas):
+        if not meta or meta["side"] != "short":
             continue
-        meta = metas[i]
-        candidates = []
-        for j in unused:
-            if j == i:
-                continue
-            other = metas[j]
+        for j, other in enumerate(metas):
             if not other or other["side"] != "long":
                 continue
             if other["key"] != meta["key"]:
@@ -5644,17 +5646,27 @@ def _group_day_spreads(trade_rows):
                 continue
             if other["strike"] == meta["strike"]:
                 continue
-            candidates.append(j)
-        if not candidates:
+            candidates.append((
+                abs(other["strike"] - meta["strike"]),
+                meta["strike"],
+                other["strike"],
+                str(trade_rows[i].get("trade_symbol") or ""),
+                str(trade_rows[j].get("trade_symbol") or ""),
+                float(trade_rows[i].get("cash_amount") or 0),
+                float(trade_rows[j].get("cash_amount") or 0),
+                i,
+                j,
+            ))
+    candidates.sort()
+    unused = set(range(len(trade_rows)))
+    partner = {}
+    for *_tie, i, j in candidates:
+        if i not in unused or j not in unused:
             continue
-        match = min(
-            candidates,
-            key=lambda j: (abs(metas[j]["strike"] - meta["strike"]), metas[j]["strike"], j),
-        )
         unused.remove(i)
-        unused.remove(match)
-        partner[i] = match
-        partner[match] = i
+        unused.remove(j)
+        partner[i] = j
+        partner[j] = i
     emitted = set()
     out = []
     for i, row in enumerate(trade_rows):
@@ -6797,6 +6809,7 @@ def weekly_review():
                 options_moves_df=batch.get("today_options_moves", pd.DataFrame()),
                 dividends_df=batch.get("today_dividends", pd.DataFrame()),
                 option_fills_df=batch.get("today_trades", pd.DataFrame()),
+                session_date=snap_cutoff,
             )
             # DATE-HONEST LABELING: the movers pair is anchored on the
             # latest close in the warehouse, which is FRIDAY all weekend
@@ -7223,6 +7236,7 @@ def today_view():
                 options_moves_df=batch.get("today_options_moves", pd.DataFrame()),
                 dividends_df=batch.get("today_dividends", pd.DataFrame()),
                 option_fills_df=batch.get("today_trades", pd.DataFrame()),
+                session_date=today,
             )
             _tm = context["today_movers"]
             if _tm.get("as_of"):
