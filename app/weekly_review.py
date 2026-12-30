@@ -991,16 +991,19 @@ LEFT JOIN (
 # session's date so a stale option row is not added to a newer close.
 TODAY_OPTIONS_MOVES_QUERY = _option_moves_sql("@as_of")
 
-# Dividends actually PAID today (cash landing, not the projected ex-div
-# watch list). int_dividend_events is per-event; we take the last few
-# days and let the builder pick the rows matching the movers' as-of date.
+# Dividends actually PAID on the movers' session (cash landing, not the
+# projected ex-div watch list). int_dividend_events is per-event. The
+# window matches equity/option movers (10 days ending at @as_of) so a
+# rewound Overview close still has that day's dividends. Bare
+# CURRENT_DATE() is UTC and drops the session after 8pm ET.
 TODAY_DIVIDENDS_QUERY = """
 SELECT
     symbol,
     trade_date,
     ROUND(SUM(amount), 2) AS amount
 FROM `ccwj-dbt.analytics.int_dividend_events`
-WHERE trade_date >= DATE_SUB(CURRENT_DATE(), INTERVAL 5 DAY)
+WHERE trade_date >= DATE_SUB(@as_of, INTERVAL 10 DAY)
+  AND trade_date <= @as_of
   {tenant_filter}
 GROUP BY symbol, trade_date
 -- alias resolves to the aggregate in BigQuery HAVING; SUM(amount) here
@@ -1386,7 +1389,7 @@ SELECT
     tenant_id,
     account,
     user_id,
-    ROUND(COALESCE(delta_1d, 0), 2) AS daily_change
+    ROUND(delta_1d, 2) AS daily_change
 FROM `ccwj-dbt.analytics.mart_account_snapshots_enriched`
 WHERE date >= @start_date
   AND date <= @end_date
@@ -2931,7 +2934,11 @@ def _calendar_display_changes(df, snap_cutoff=None):
                 change = None
         except (TypeError, ValueError):
             pass
-        shown = _whole_dollars(0 if change is None else change)
+        # A missing prior close is not a $0 day. Accounts and the hero
+        # already print an em dash until base_1d_value exists.
+        if change is None:
+            continue
+        shown = _whole_dollars(change)
         if shown is None:
             continue
         totals[day] = totals.get(day, 0) + shown
@@ -5603,28 +5610,33 @@ def _group_day_spreads(trade_rows):
     """Pair opposite sides of one vertical into a single trade.
 
     A same-day short and long of the same call or put, same expiry, same
-    size, different strikes, same account, is one spread. Rolls stay
+    size, different strikes, same account, is one spread. Each short
+    takes the nearest unused long of that size, the same rule movers
+    use, so fill order cannot cross-pair two verticals. Rolls stay
     rolls. A 20-lot does not pair with a 10-lot. An iron condor stays a
     call spread plus a put spread. Settlement rows with no side stay
     separate rather than guessing short vs long.
     """
     if not trade_rows:
         return trade_rows
-    used = set()
-    out = []
-    for i, row in enumerate(trade_rows):
-        if i in used:
+    metas = [_spread_leg_meta(row) for row in trade_rows]
+    unused = set(range(len(trade_rows)))
+    partner = {}
+    shorts = [
+        i for i, meta in enumerate(metas)
+        if meta and meta["side"] == "short"
+    ]
+    shorts.sort(key=lambda i: (metas[i]["strike"], i))
+    for i in shorts:
+        if i not in unused:
             continue
-        meta = _spread_leg_meta(row)
-        if not meta:
-            out.append(row)
-            continue
-        match_idx = None
-        for j in range(i + 1, len(trade_rows)):
-            if j in used:
+        meta = metas[i]
+        candidates = []
+        for j in unused:
+            if j == i:
                 continue
-            other = _spread_leg_meta(trade_rows[j])
-            if not other or other["side"] == meta["side"]:
+            other = metas[j]
+            if not other or other["side"] != "long":
                 continue
             if other["key"] != meta["key"]:
                 continue
@@ -5632,13 +5644,29 @@ def _group_day_spreads(trade_rows):
                 continue
             if other["strike"] == meta["strike"]:
                 continue
-            match_idx = j
-            break
-        if match_idx is None:
-            out.append(row)
+            candidates.append(j)
+        if not candidates:
             continue
-        used.add(match_idx)
-        out.append(_make_spread_row(row, trade_rows[match_idx]))
+        match = min(
+            candidates,
+            key=lambda j: (abs(metas[j]["strike"] - meta["strike"]), metas[j]["strike"], j),
+        )
+        unused.remove(i)
+        unused.remove(match)
+        partner[i] = match
+        partner[match] = i
+    emitted = set()
+    out = []
+    for i, row in enumerate(trade_rows):
+        if i in emitted:
+            continue
+        if i in partner:
+            j = partner[i]
+            emitted.add(i)
+            emitted.add(j)
+            out.append(_make_spread_row(row, trade_rows[j]))
+            continue
+        out.append(row)
     return out
 
 
@@ -5940,6 +5968,14 @@ def _day_trades_spec(tenant_filter, day):
     )
 
 
+def _dividends_spec(tenant_filter, as_of):
+    """Dividends paid in the 10-day window ending on the movers' session."""
+    return (
+        TODAY_DIVIDENDS_QUERY.format(tenant_filter=tenant_filter),
+        _moves_job_config(as_of),
+    )
+
+
 def _review_session_cutoff_and_trade_query(
         tenant_filter, user_today, market_session, initial_session_date,
         batch, *, et_today=None):
@@ -6032,7 +6068,7 @@ def build_daily_review_batch(tenant_filter, today, this_week, trades_as_of=None,
             TODAY_OPTIONS_MOVES_QUERY.format(tenant_filter=tenant_filter),
             _moves_job_config(as_of),
         ),
-        "today_dividends": TODAY_DIVIDENDS_QUERY.format(tenant_filter=tenant_filter),
+        "today_dividends": _dividends_spec(tenant_filter, as_of),
         "upcoming_divs": UPCOMING_DIVIDENDS_QUERY.format(tenant_filter=tenant_filter),
         "ex_div_calendar": EX_DIV_CALENDAR_QUERY.format(tenant_filter=tenant_filter),
         "weekly_trades": (WEEKLY_TRADES_MART_QUERY.format(tenant_filter=tenant_filter), week_cfg),
@@ -6089,7 +6125,7 @@ def build_today_batch(tenant_filter, today):
             TODAY_OPTIONS_MOVES_QUERY.format(tenant_filter=tenant_filter),
             _moves_job_config(today),
         ),
-        "today_dividends": TODAY_DIVIDENDS_QUERY.format(tenant_filter=tenant_filter),
+        "today_dividends": _dividends_spec(tenant_filter, today),
         "today_trades": (
             DAY_TRADES_QUERY.format(tenant_filter=tenant_filter),
             bigquery.QueryJobConfig(query_parameters=[
@@ -7268,7 +7304,7 @@ DAY_ACCOUNTS_QUERY = """
 SELECT
     tenant_id, account, user_id, date,
     account_value,
-    ROUND(COALESCE(delta_1d, 0), 2) AS delta_1d
+    ROUND(delta_1d, 2) AS delta_1d
 FROM `ccwj-dbt.analytics.mart_account_snapshots_enriched`
 WHERE date = @day
   {tenant_filter}
@@ -8140,10 +8176,15 @@ def day_detail(day_str):
     account_rows = []
     total_value = 0.0
     total_delta = 0.0
+    delta_seen = False
     for _, r in accounts_df.sort_values("account_value", ascending=False).iterrows():
         value = float(r.get("account_value") or 0)
-        delta = float(r.get("delta_1d") or 0)
-        prev_value = value - delta
+        raw_delta = r.get("delta_1d")
+        try:
+            delta = None if raw_delta is None or pd.isna(raw_delta) else float(raw_delta)
+        except (TypeError, ValueError):
+            delta = None
+        prev_value = (value - delta) if delta is not None else None
         account_rows.append({
             "tenant_id": str(r.get("tenant_id") or ""),
             "label": _privacy_account_label(
@@ -8154,12 +8195,22 @@ def day_detail(day_str):
             "delta": delta,
             "display_value": _whole_dollars(value),
             "display_delta": _whole_dollars(delta),
-            "delta_pct": (delta / prev_value * 100) if prev_value else None,
+            "delta_pct": (
+                (delta / prev_value * 100)
+                if delta is not None and prev_value
+                else None
+            ),
         })
         total_value += value
-        total_delta += delta
-    prev_total = total_value - total_delta
-    total_delta_pct = (total_delta / prev_total * 100) if prev_total else None
+        if delta is not None:
+            total_delta += delta
+            delta_seen = True
+    if not delta_seen:
+        total_delta = None
+        total_delta_pct = None
+    else:
+        prev_total = total_value - total_delta
+        total_delta_pct = (total_delta / prev_total * 100) if prev_total else None
     display_total_value = _sum_ints(row.get("display_value") for row in account_rows)
     display_total_delta = _sum_ints(row.get("display_delta") for row in account_rows)
 

@@ -3097,6 +3097,48 @@ class TestSplitDayFills:
         assert "7650/7655C spread" in t["spread_label"]
         assert out["net_gl"] == 300.0
 
+    def test_two_same_type_verticals_pair_by_nearest_strike(self):
+        """Fill order must not cross-pair two call spreads.
+
+        Made-up cash: shorts 7650 / 7730 and longs 7655 / 7735. The
+        first opposite leg after the 7650 short is the 7735 long, which
+        is the wrong wing.
+        """
+        df = pd.DataFrame([
+            self._row(
+                action="option_sell_to_open",
+                trade_symbol="SPXW  260828C07650000",
+                underlying_symbol="SPXW", quantity=10, price=7.76,
+                amount=7758.0, instrument_type="Call",
+            ),
+            self._row(
+                action="option_buy_to_open",
+                trade_symbol="SPXW  260828C07735000",
+                underlying_symbol="SPXW", quantity=10, price=4.20,
+                amount=-4200.0, instrument_type="Call",
+            ),
+            self._row(
+                action="option_buy_to_open",
+                trade_symbol="SPXW  260828C07655000",
+                underlying_symbol="SPXW", quantity=10, price=6.33,
+                amount=-6332.0, instrument_type="Call",
+            ),
+            self._row(
+                action="option_sell_to_open",
+                trade_symbol="SPXW  260828C07730000",
+                underlying_symbol="SPXW", quantity=10, price=5.10,
+                amount=5100.0, instrument_type="Call",
+            ),
+        ])
+        out = _split_day_fills(df)
+        assert out["fill_count"] == 4
+        assert out["count"] == 2
+        labels = sorted(t["spread_label"] for t in out["trades"])
+        assert labels == ["10× 7650/7655C spread", "10× 7730/7735C spread"]
+        cash = {t["spread_label"]: t["cash_amount"] for t in out["trades"]}
+        assert cash["10× 7650/7655C spread"] == 1426.0
+        assert cash["10× 7730/7735C spread"] == 900.0
+
     def test_iron_condor_stays_two_spreads(self):
         df = pd.DataFrame([
             self._row(
@@ -3449,6 +3491,11 @@ class TestDailyReviewBatchIncludesTodayTrades:
         opt_sql, opt_cfg = batch["today_options_moves"]
         assert "date <= @as_of" in opt_sql
         assert {p.name: p.value for p in opt_cfg.query_parameters}["as_of"] == thursday
+        div_sql, div_cfg = batch["today_dividends"]
+        assert "trade_date <= @as_of" in div_sql
+        assert "INTERVAL 10 DAY" in div_sql
+        assert "CURRENT_DATE()" not in div_sql
+        assert {p.name: p.value for p in div_cfg.query_parameters}["as_of"] == thursday
         from app.query_cache import make_key
         # Fills and option day-moves are different SQL and different
         # parameter names, so a Redis hit cannot swap the two frames.
@@ -4036,6 +4083,9 @@ class TestTodayPageBatch:
         batch = build_today_batch("AND tenant_id IN ('snaptrade:abc')", friday)
         assert {p.name: p.value for p in batch["today_moves"][1].query_parameters}["as_of"] == friday
         assert {p.name: p.value for p in batch["today_trades"][1].query_parameters}["day"] == friday
+        div_sql, div_cfg = batch["today_dividends"]
+        assert {p.name: p.value for p in div_cfg.query_parameters}["as_of"] == friday
+        assert "CURRENT_DATE()" not in div_sql
         assert "open_options" in batch
         assert "positions" in batch
 
