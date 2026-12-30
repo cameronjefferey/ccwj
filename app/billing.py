@@ -673,11 +673,12 @@ def activate_ai_addon(
 
     Positional placeholders only — see the note in activate_subscription.
     The subscription-id predicate keeps a delayed event for an old AI sub
-    from overwriting a newer one.
+    from overwriting a newer one. A zero-row update is a failed activation:
+    the webhook must retry instead of acknowledging an unmirrored paid sub.
     """
     before = _user_notify_row(user_id)
     try:
-        execute(
+        updated = execute_returning(
             """
             UPDATE users
                SET stripe_customer_id = COALESCE(%s, stripe_customer_id),
@@ -692,6 +693,7 @@ def activate_ai_addon(
                    OR COALESCE(ai_subscription_status, '') NOT IN
                       ('active', 'trialing', 'past_due', 'incomplete')
                )
+            RETURNING id
             """,
             (
                 str(customer_id) if customer_id else None,
@@ -703,6 +705,13 @@ def activate_ai_addon(
                 str(subscription_id) if subscription_id else None,
             ),
         )
+        if not updated:
+            _log.error(
+                "Stripe: AI add-on activation skipped for user_id=%s subscription_id=%s",
+                user_id,
+                subscription_id,
+            )
+            return False
         _log.info("Stripe: user_id=%s AI add-on activated (status=%s)", user_id, status)
         _notify_ai_activation(user_id, before=before)
         return True
