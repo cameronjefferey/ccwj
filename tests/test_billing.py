@@ -304,6 +304,14 @@ def test_guarded_activation_noop_stays_retryable(monkeypatch):
     ) is False
 
 
+def test_guarded_ai_activation_noop_stays_retryable(monkeypatch):
+    """A second billed AI subscription must not be silently acknowledged."""
+    monkeypatch.setattr(billing, "execute_returning", lambda *a, **k: None)
+    assert billing.activate_ai_addon(
+        5, subscription_id="sub_ai_new", status="active"
+    ) is False
+
+
 def test_churn_lands_in_frozen_grace_not_a_fresh_trial(captured_sql):
     """Cancelling must backdate the clock to the freeze boundary: frozen (so
     it isn't a free extra month) but still inside the 30-day connected grace
@@ -984,6 +992,28 @@ def test_ai_checkout_webhook_does_not_activate_pro(
     assert customers == [(42, "cus_1")]
     assert applied_ai == [(42, "active")]
     assert recorded == ["evt_ai_checkout"]
+
+
+def test_failed_ai_activation_is_not_acknowledged(
+    client, monkeypatch, ai_stripe_config
+):
+    sub = _ai_sub("active")
+    sub["id"] = "sub_ai_new"
+    event = {
+        "id": "evt_ai_conflict",
+        "type": "customer.subscription.updated",
+        "data": {"object": sub},
+    }
+    monkeypatch.setattr(billing, "_stripe", lambda: _FakeStripe(event=event))
+    monkeypatch.setattr(billing, "event_already_handled", lambda _eid: False)
+    monkeypatch.setattr(billing, "apply_ai_subscription", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        billing,
+        "record_event",
+        lambda *_a: pytest.fail("failed AI writes must remain retryable"),
+    )
+
+    assert _post_webhook(client).status_code == 500
 
 
 def test_pro_checkout_webhook_does_not_activate_ai(
