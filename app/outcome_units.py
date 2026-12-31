@@ -174,7 +174,11 @@ def _vertical_pair_keys(rows):
         return {id(row): day for row in rows}
     keys = {}
     for short, long in pairs:
-        pair_key = str(short.get("trade_symbol") or "")
+        pair_key = (
+            str(short.get("trade_symbol") or "")
+            + "|"
+            + str(short.get("open_date") or "")[:10]
+        )
         keys[id(short)] = pair_key
         keys[id(long)] = pair_key
     return keys
