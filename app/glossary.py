@@ -11,7 +11,7 @@ TODO: set LEARN_MORE_BASE to "/learn" when /learn/<slug> ships, and
 add the route that renders one entry per slug.
 """
 
-from html import escape
+from html import escape, unescape
 
 from markupsafe import Markup
 
@@ -443,7 +443,9 @@ def render_term_link(label, href, slug=None):
     """
     entry = lookup_term(label, slug)
     safe = escape(str(label or ""))
-    url = escape(str(href or ""), quote=True)
+    # Jinja macros autoescape ``&`` to ``&amp;`` before this helper runs.
+    # Unescape first so the href is escaped once, not twice.
+    url = escape(unescape(str(href or "")), quote=True)
     if not entry:
         return Markup(f'<a href="{url}">{safe}</a>')
     tip_id = _next_term_id(entry["slug"])

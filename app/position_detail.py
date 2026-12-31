@@ -1228,8 +1228,19 @@ POSITION_TRADES_QUERY = """
         h.option_expiry,
         h.option_strike,
         h.option_type,
-        (d.matched_ex_div_date IS NOT NULL) AS is_dividend_reinvestment
+        (d.matched_ex_div_date IS NOT NULL) AS is_dividend_reinvestment,
+        sc.strategy
     FROM `ccwj-dbt.analytics.stg_history` h
+    LEFT JOIN (
+        SELECT
+            tenant_id,
+            trade_symbol,
+            ANY_VALUE(strategy) AS strategy
+        FROM `ccwj-dbt.analytics.int_strategy_classification`
+        GROUP BY 1, 2
+    ) sc
+        ON (sc.tenant_id IS NOT DISTINCT FROM h.tenant_id)
+        AND sc.trade_symbol = h.trade_symbol
     LEFT JOIN `ccwj-dbt.analytics.int_drip_fills` d
         ON  (d.tenant_id IS NOT DISTINCT FROM h.tenant_id)
         AND d.account            = h.account
@@ -2867,12 +2878,9 @@ def position_detail(symbol):
     selected_account = request.args.get("account", "")
     selected_strategy = request.args.get("strategy", "")
     selected_statuses = request.args.getlist("status")
-    selected_start_date = request.args.get("start_date", "")
-    selected_end_date = request.args.get("end_date", "")
-
-    start_date = _parse_date(selected_start_date)
-    end_date = _parse_date(selected_end_date)
-
+    # Date params from an older Positions link are ignored. Position Detail
+    # is the full position; filtering only the raw log made the headline and
+    # the fills disagree.
     # No secondary ``account == selected_account`` narrowing: tenant scope
     # (resolved from the selected display label, incl. disambiguated
     # colliding labels) already filtered these frames by tenant_id.
@@ -2889,10 +2897,6 @@ def position_detail(symbol):
             trades_df = trades_df[trades_df["strategy"] == selected_strategy]
     if selected_statuses and "status" in summary_df.columns:
         summary_df = summary_df[summary_df["status"].isin(selected_statuses)]
-    if start_date is not None and "trade_date" in trades_df.columns:
-        trades_df = trades_df[trades_df["trade_date"] >= start_date]
-    if end_date is not None and "trade_date" in trades_df.columns:
-        trades_df = trades_df[trades_df["trade_date"] <= end_date]
 
     # ── Position legs (read from int_position_legs mart) ──
     # The mart owns the canonical leg definition (equity sessions + option-only
@@ -3691,9 +3695,12 @@ def position_detail(symbol):
 
     if kpis:
         _align_position_pnl_chart_with_kpi(chart_data, kpis)
-        _snap_position_chart_terminal_to_breakdown(
-            chart_data, breakdown_rows
-        )
+        # The daily chart is the whole symbol. Snapping its last point to a
+        # strategy-filtered headline draws the full book, then jumps.
+        if not selected_strategy:
+            _snap_position_chart_terminal_to_breakdown(
+                chart_data, breakdown_rows
+            )
 
     # Trade history rows
     trades_for_table = trades_df.copy()
@@ -4433,6 +4440,7 @@ def position_detail(symbol):
         prices_through_date=prices_through_date,
         accounts=all_accounts,
         selected_account=selected_account,
+        selected_strategy=selected_strategy,
         symbol_sector=symbol_sector,
         symbol_subsector=symbol_subsector,
         symbol_company=symbol_company,

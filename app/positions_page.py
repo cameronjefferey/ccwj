@@ -173,9 +173,154 @@ WITH classified AS (
       {tenant_filter}
 ),
 
--- Same outcome grain as positions_summary: a same-day spread is one
--- win/loss. $0 is neither. ATTRIBUTION_INVARIANT with the mart's
+-- Same outcome grain as positions_summary. A vertical is one result
+-- when each short pairs with a mutually nearest long. Unequal counts,
+-- or a nearest strike that is not mutual, stay one result for that day.
+-- A straddle, strangle, or iron condor is one result for that open date
+-- and expiry. $0 is neither. ATTRIBUTION_INVARIANT with the mart's
 -- outcome_units / unit_counts CTEs.
+vertical_legs AS (
+    SELECT *
+    FROM classified
+    WHERE strategy IN (
+        'Call Spread', 'Put Spread',
+        'Diagonal Call Spread', 'Diagonal Put Spread'
+    )
+),
+
+vertical_balance AS (
+    SELECT
+        tenant_id, account, user_id, symbol, strategy, open_date, option_expiry,
+        COUNTIF(direction = 'Sold') AS n_short,
+        COUNTIF(direction = 'Bought') AS n_long
+    FROM vertical_legs
+    GROUP BY 1, 2, 3, 4, 5, 6, 7
+),
+
+vertical_pairs AS (
+    SELECT
+        s.tenant_id, s.account, s.user_id, s.symbol, s.strategy,
+        s.open_date, s.option_expiry,
+        s.trade_symbol AS short_symbol,
+        l.trade_symbol AS long_symbol,
+        ABS(s.option_strike - l.option_strike) AS dist,
+        CASE
+            WHEN UPPER(LEFT(COALESCE(s.option_type, ''), 1)) = 'P'
+                THEN IF(l.option_strike < s.option_strike, 0, 1)
+            ELSE IF(l.option_strike > s.option_strike, 0, 1)
+        END AS wing_penalty
+    FROM vertical_legs s
+    JOIN vertical_legs l
+        ON s.account = l.account
+        AND (s.user_id IS NOT DISTINCT FROM l.user_id)
+        AND (s.tenant_id IS NOT DISTINCT FROM l.tenant_id)
+        AND s.symbol = l.symbol
+        AND s.strategy = l.strategy
+        AND (s.open_date IS NOT DISTINCT FROM l.open_date)
+        AND (s.option_expiry IS NOT DISTINCT FROM l.option_expiry)
+        AND s.direction = 'Sold'
+        AND l.direction = 'Bought'
+),
+
+vertical_ranked AS (
+    SELECT
+        *,
+        ROW_NUMBER() OVER (
+            PARTITION BY tenant_id, account, user_id, symbol, strategy,
+                open_date, option_expiry, short_symbol
+            ORDER BY dist, wing_penalty, long_symbol
+        ) AS rn_short,
+        ROW_NUMBER() OVER (
+            PARTITION BY tenant_id, account, user_id, symbol, strategy,
+                open_date, option_expiry, long_symbol
+            ORDER BY dist, wing_penalty, short_symbol
+        ) AS rn_long
+    FROM vertical_pairs
+),
+
+vertical_mutual AS (
+    SELECT *
+    FROM vertical_ranked
+    WHERE rn_short = 1 AND rn_long = 1
+),
+
+vertical_mutual_n AS (
+    SELECT
+        tenant_id, account, user_id, symbol, strategy, open_date, option_expiry,
+        COUNT(*) AS n_mutual
+    FROM vertical_mutual
+    GROUP BY 1, 2, 3, 4, 5, 6, 7
+),
+
+vertical_pair_key AS (
+    SELECT
+        m.tenant_id, m.account, m.user_id, m.trade_symbol, m.pair_key
+    FROM (
+        SELECT tenant_id, account, user_id, short_symbol AS trade_symbol,
+            short_symbol AS pair_key,
+            symbol, strategy, open_date, option_expiry
+        FROM vertical_mutual
+        UNION ALL
+        SELECT tenant_id, account, user_id, long_symbol,
+            short_symbol,
+            symbol, strategy, open_date, option_expiry
+        FROM vertical_mutual
+    ) m
+    JOIN vertical_balance b
+        ON m.account = b.account
+        AND (m.user_id IS NOT DISTINCT FROM b.user_id)
+        AND (m.tenant_id IS NOT DISTINCT FROM b.tenant_id)
+        AND m.symbol = b.symbol
+        AND m.strategy = b.strategy
+        AND (m.open_date IS NOT DISTINCT FROM b.open_date)
+        AND (m.option_expiry IS NOT DISTINCT FROM b.option_expiry)
+    JOIN vertical_mutual_n n
+        ON m.account = n.account
+        AND (m.user_id IS NOT DISTINCT FROM n.user_id)
+        AND (m.tenant_id IS NOT DISTINCT FROM n.tenant_id)
+        AND m.symbol = n.symbol
+        AND m.strategy = n.strategy
+        AND (m.open_date IS NOT DISTINCT FROM n.open_date)
+        AND (m.option_expiry IS NOT DISTINCT FROM n.option_expiry)
+    WHERE b.n_short = b.n_long
+      AND b.n_short > 0
+      AND n.n_mutual = b.n_short
+),
+
+leg_units AS (
+    SELECT
+        c.*,
+        CASE
+            WHEN c.strategy IN (
+                'Call Spread', 'Put Spread',
+                'Diagonal Call Spread', 'Diagonal Put Spread'
+            )
+            THEN COALESCE(
+                vk.pair_key,
+                CONCAT(
+                    COALESCE(CAST(c.open_date AS STRING), ''),
+                    '|',
+                    COALESCE(CAST(c.option_expiry AS STRING), ''),
+                    '|day'
+                )
+            )
+            WHEN c.strategy IN ('Straddle', 'Strangle', 'Iron Condor')
+            THEN CONCAT(
+                COALESCE(CAST(c.open_date AS STRING), ''),
+                '|',
+                COALESCE(CAST(c.option_expiry AS STRING), ''),
+                '|day'
+            )
+            ELSE c.trade_symbol
+        END AS unit_key
+    FROM classified c
+    LEFT JOIN vertical_pair_key vk
+        ON c.account = vk.account
+        AND (c.user_id IS NOT DISTINCT FROM vk.user_id)
+        AND (c.tenant_id IS NOT DISTINCT FROM vk.tenant_id)
+        AND c.trade_symbol = vk.trade_symbol
+),
+
 outcome_units AS (
     SELECT
         tenant_id,
@@ -183,22 +328,10 @@ outcome_units AS (
         user_id,
         symbol,
         strategy,
-        CASE
-            WHEN strategy IN (
-                'Call Spread', 'Put Spread', 'Iron Condor',
-                'Diagonal Call Spread', 'Diagonal Put Spread',
-                'Straddle', 'Strangle'
-            )
-            THEN CONCAT(
-                COALESCE(CAST(open_date AS STRING), ''),
-                '|',
-                COALESCE(CAST(option_expiry AS STRING), '')
-            )
-            ELSE trade_symbol
-        END AS unit_key,
+        unit_key,
         LOGICAL_AND(status = 'Closed') AS unit_closed,
         SUM(total_pnl) AS unit_pnl
-    FROM classified
+    FROM leg_units
     GROUP BY 1, 2, 3, 4, 5, 6
 ),
 
@@ -608,6 +741,7 @@ POSITIONS_TAG_STRAT_QUERY = """
     SELECT
         s.tenant_id, s.account, s.user_id, s.symbol, s.strategy, s.status,
         s.open_date, s.close_date, s.option_expiry, s.trade_symbol, s.days_in_trade,
+        s.direction, s.option_strike, s.option_type,
         s.total_pnl, s.realized_pnl, s.unrealized_pnl,
         s.num_trades, s.premium_received, s.premium_paid, s.is_winner,
         CASE

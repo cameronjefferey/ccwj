@@ -94,6 +94,92 @@ def _unit_key(row) -> tuple:
     return ("leg", id(row))
 
 
+_VERTICAL_OUTCOME_STRATEGIES = frozenset({
+    "Call Spread",
+    "Put Spread",
+    "Diagonal Call Spread",
+    "Diagonal Put Spread",
+})
+
+
+def _row_strike(row):
+    for key in ("option_strike", "strike"):
+        try:
+            value = row.get(key)
+            if value is None or value == "":
+                continue
+            return float(value)
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return None
+
+
+def _row_side(row):
+    direction = str(row.get("direction") or "").strip().lower()
+    if direction in {"sold", "short", "sell"}:
+        return "short"
+    if direction in {"bought", "long", "buy"}:
+        return "long"
+    return ""
+
+
+def _vertical_pair_keys(rows):
+    """Map each vertical leg to its paired short, or to the day bucket.
+
+    Same rule as positions_summary: equal short and long counts, and each
+    short's nearest long also picks that short. Otherwise the day stays
+    one result so a leftover wing is not booked as its own win or loss.
+    Rows without a side and a strike keep the older day grouping.
+    """
+    keyed = [row for row in rows if _row_side(row) and _row_strike(row) is not None]
+    if len(keyed) != len(rows) or not rows:
+        return None
+    shorts = [row for row in rows if _row_side(row) == "short"]
+    longs = [row for row in rows if _row_side(row) == "long"]
+    day = (
+        str(rows[0].get("open_date") or "")[:10]
+        + "|"
+        + str(rows[0].get("option_expiry") or "")[:10]
+        + "|day"
+    )
+    if not shorts or not longs or len(shorts) != len(longs):
+        return {id(row): day for row in rows}
+
+    def nearest(left, rights):
+        left_strike = _row_strike(left) or 0.0
+        left_side = _row_side(left)
+
+        def sort_key(right):
+            right_strike = _row_strike(right) or 0.0
+            dist = abs(left_strike - right_strike)
+            short = left if left_side == "short" else right
+            long = right if left_side == "short" else left
+            short_strike = _row_strike(short) or 0.0
+            long_strike = _row_strike(long) or 0.0
+            option_type = str(short.get("option_type") or long.get("option_type") or "")[:1].upper()
+            if option_type == "P":
+                wing = 0 if long_strike < short_strike else 1
+            else:
+                wing = 0 if long_strike > short_strike else 1
+            return (dist, wing, str(right.get("trade_symbol") or ""))
+
+        return min(rights, key=sort_key)
+
+    pairs = []
+    for short in shorts:
+        long = nearest(short, longs)
+        if nearest(long, shorts) is short:
+            pairs.append((short, long))
+    if len(pairs) != len(shorts):
+        return {id(row): day for row in rows}
+    keys = {}
+    for short, long in pairs:
+        pair_key = str(short.get("trade_symbol") or "")
+        keys[id(short)] = pair_key
+        keys[id(long)] = pair_key
+    return keys
+
+
 def decided_win_loss(status, total_pnl) -> tuple[int, int]:
     """(winner, loser) for one contract.
 
@@ -158,10 +244,41 @@ def closed_outcome_units(rows) -> list[dict]:
     Rounded $0 stays in the list so callers can see it is neither a win
     nor a loss. ``pnl`` is the sum of ``total_pnl`` (already net of fees).
     """
+    rows = list(rows or [])
+    vertical_groups = {}
+    for row in rows:
+        if str(row.get("strategy") or "") in _VERTICAL_OUTCOME_STRATEGIES:
+            group = (
+                str(row.get("tenant_id") or ""),
+                str(row.get("account") or ""),
+                str(row.get("user_id") or ""),
+                str(row.get("symbol") or row.get("underlying_symbol") or ""),
+                str(row.get("strategy") or ""),
+                str(row.get("open_date") or "")[:10],
+                str(row.get("option_expiry") or "")[:10],
+            )
+            vertical_groups.setdefault(group, []).append(row)
+    pair_keys = {}
+    for members in vertical_groups.values():
+        mapped = _vertical_pair_keys(members)
+        if mapped:
+            pair_keys.update(mapped)
+
     buckets: dict[tuple, dict] = {}
     order = []
-    for row in rows or []:
-        key = _unit_key(row)
+    for row in rows:
+        if id(row) in pair_keys:
+            key = (
+                "vertical",
+                str(row.get("tenant_id") or ""),
+                str(row.get("account") or ""),
+                str(row.get("user_id") or ""),
+                str(row.get("symbol") or ""),
+                str(row.get("strategy") or ""),
+                pair_keys[id(row)],
+            )
+        else:
+            key = _unit_key(row)
         if key not in buckets:
             symbol = row.get("symbol") or row.get("underlying_symbol") or ""
             buckets[key] = {

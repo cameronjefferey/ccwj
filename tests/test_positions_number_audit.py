@@ -7,6 +7,45 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_date_filtered_win_rate_pairs_verticals_like_the_mart():
+    sql = (ROOT / "dbt/models/marts/positions_summary.sql").read_text()
+    runtime = (ROOT / "app/positions_page.py").read_text()
+    for text in (sql, runtime):
+        assert "vertical_pair_key" in text
+        assert "n_mutual" in text
+    # The old date filter collapsed every same-day spread into one result.
+    assert "Diagonal Put Spread',\n                'Straddle', 'Strangle'" not in runtime
+
+
+def test_two_same_day_verticals_are_two_closed_results():
+    from app.outcome_units import outcome_win_loss
+
+    rows = [
+        {"strategy": "Call Spread", "status": "Closed", "total_pnl": 180,
+         "tenant_id": "t", "account": "a", "user_id": 1, "symbol": "XYZ",
+         "open_date": "2026-04-02", "option_expiry": "2026-04-02",
+         "direction": "Sold", "option_strike": 100, "option_type": "C",
+         "trade_symbol": "XYZ-C100"},
+        {"strategy": "Call Spread", "status": "Closed", "total_pnl": -40,
+         "tenant_id": "t", "account": "a", "user_id": 1, "symbol": "XYZ",
+         "open_date": "2026-04-02", "option_expiry": "2026-04-02",
+         "direction": "Bought", "option_strike": 105, "option_type": "C",
+         "trade_symbol": "XYZ-C105"},
+        {"strategy": "Call Spread", "status": "Closed", "total_pnl": -90,
+         "tenant_id": "t", "account": "a", "user_id": 1, "symbol": "XYZ",
+         "open_date": "2026-04-02", "option_expiry": "2026-04-02",
+         "direction": "Sold", "option_strike": 110, "option_type": "C",
+         "trade_symbol": "XYZ-C110"},
+        {"strategy": "Call Spread", "status": "Closed", "total_pnl": 20,
+         "tenant_id": "t", "account": "a", "user_id": 1, "symbol": "XYZ",
+         "open_date": "2026-04-02", "option_expiry": "2026-04-02",
+         "direction": "Bought", "option_strike": 115, "option_type": "C",
+         "trade_symbol": "XYZ-C115"},
+    ]
+    # 100/105 nets +140. 110/115 nets -70. Two results, not one +70 day.
+    assert outcome_win_loss(rows) == (1, 1)
+
+
 def test_closed_trade_average_uses_one_unit_per_spread():
     sql = (ROOT / "dbt/models/marts/positions_summary.sql").read_text()
     runtime = (ROOT / "app/positions_page.py").read_text()

@@ -1265,6 +1265,9 @@
     <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
         <div>
             <h6 class="pd-h mb-1">Cumulative P&amp;L</h6>
+            {% if selected_strategy %}
+            <p class="text-muted small mb-0">Chart is every strategy on this symbol. The headline is {{ selected_strategy }} only.</p>
+            {% endif %}
             {% if prices_through_date and has_underlying_price %}
             <p class="text-muted small mb-0" id="pnlChartPriceCaption" style="display:none;">Stock prices through {{ prices_through_date }}.</p>
             {% endif %}
