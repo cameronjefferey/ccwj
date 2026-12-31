@@ -1751,8 +1751,7 @@ def _fetch_int_strategy_classification_by_symbol(
     SELECT
         account, tenant_id, symbol, strategy, status, total_pnl, num_trades,
         realized_pnl, unrealized_pnl, trade_group_type, is_winner,
-        premium_received, premium_paid, days_in_trade, open_date, close_date,
-        trade_symbol
+        premium_received, premium_paid, days_in_trade, open_date, close_date
     FROM `ccwj-dbt.analytics.int_strategy_classification`
     WHERE UPPER(TRIM(COALESCE(symbol, ''))) = UPPER(TRIM(@symbol))
     {acct}
@@ -2623,237 +2622,6 @@ def collapse_raw_trade_log(trades):
     return out
 
 
-_SHARE_VIEW_STRATEGIES = frozenset({
-    "Covered Call",
-    "Partially Covered Call",
-    "Wheel",
-    "Buy and Hold",
-    "Dividend",
-})
-_COVERED_SHARE_STRATEGIES = frozenset({
-    "Covered Call",
-    "Partially Covered Call",
-    "Wheel",
-})
-
-
-def _fill_day(value):
-    if value is None or value == "":
-        return None
-    try:
-        if pd.isna(value):
-            return None
-    except (TypeError, ValueError):
-        pass
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    text = str(value)[:10]
-    try:
-        return date.fromisoformat(text)
-    except ValueError:
-        return None
-
-
-def _norm_contract(value):
-    return "".join(str(value or "").split()).upper()
-
-
-def _span_contains(day, open_date, close_date):
-    start = _fill_day(open_date)
-    if day is None or start is None:
-        return False
-    end = _fill_day(close_date) or date.today()
-    return start <= day <= end
-
-
-def _spans_overlap(a_open, a_close, b_open, b_close):
-    a0, b0 = _fill_day(a_open), _fill_day(b_open)
-    if a0 is None or b0 is None:
-        return False
-    a1 = _fill_day(a_close) or date.today()
-    b1 = _fill_day(b_close) or date.today()
-    return a0 <= b1 and b0 <= a1
-
-
-def _is_share_fill(row):
-    action = str(row.get("action") or "").strip().lower()
-    instrument = str(row.get("instrument_type") or "").strip().lower()
-    if action in {"dividend", "dividend_reinvest"} or instrument == "dividend":
-        return True
-    if instrument in {"equity", "stock", "etf"}:
-        return True
-    return action.startswith("equity_")
-
-
-def assign_fill_strategies(trades_df, classification_df):
-    """Label each fill with the strategy of the session or contract it belongs to.
-
-    Stock classification rows are named like ``XYZ_session_1``, not the
-    ticker, so a stock fill matches tenant, account, and symbol, with the
-    fill date inside that session. An option fill matches the contract,
-    and a reopened contract uses the episode whose dates contain the fill.
-    """
-    if trades_df is None or getattr(trades_df, "empty", True):
-        return trades_df
-    out = trades_df.copy()
-    out["strategy"] = None
-    if classification_df is None or getattr(classification_df, "empty", True):
-        return out
-    classes = classification_df.to_dict("records")
-    labels = []
-    for row in out.to_dict("records"):
-        labels.append(_strategy_for_fill(row, classes))
-    out["strategy"] = labels
-    return out
-
-
-def _strategy_for_fill(row, classes):
-    day = _fill_day(row.get("trade_date"))
-    tenant = str(row.get("tenant_id") or "")
-    account = str(row.get("account") or "")
-    symbol = str(row.get("symbol") or "").strip().upper()
-    if _is_share_fill(row):
-        hits = []
-        for item in classes:
-            if str(item.get("trade_group_type") or "") != "equity_session":
-                if "_session_" not in str(item.get("trade_symbol") or ""):
-                    continue
-            if str(item.get("tenant_id") or "") != tenant:
-                continue
-            if str(item.get("account") or "") != account:
-                continue
-            if str(item.get("symbol") or "").strip().upper() != symbol:
-                continue
-            if _span_contains(day, item.get("open_date"), item.get("close_date")):
-                hits.append(item)
-        if len(hits) == 1:
-            return hits[0].get("strategy")
-        if hits:
-            hits.sort(key=lambda item: str(item.get("open_date") or ""), reverse=True)
-            return hits[0].get("strategy")
-        return None
-    contract = _norm_contract(row.get("trade_symbol"))
-    hits = []
-    for item in classes:
-        if str(item.get("tenant_id") or "") != tenant:
-            continue
-        if str(item.get("account") or "") != account:
-            continue
-        if _norm_contract(item.get("trade_symbol")) != contract:
-            continue
-        if str(item.get("trade_group_type") or "") == "equity_session":
-            continue
-        hits.append(item)
-    dated = [
-        item for item in hits
-        if _span_contains(day, item.get("open_date"), item.get("close_date"))
-    ]
-    # A reopened contract has more than one episode. A fill outside every
-    # episode stays unassigned rather than inheriting the latest strategy.
-    if len(hits) > 1:
-        chosen = dated
-    else:
-        chosen = dated or hits
-    if not chosen:
-        return None
-    chosen.sort(key=lambda item: str(item.get("open_date") or ""), reverse=True)
-    return chosen[0].get("strategy")
-
-
-def filter_trades_for_strategy(trades_df, classification_df, strategy):
-    """Keep the fills that belong on one strategy view.
-
-    Covered-call, wheel, and buy-and-hold views keep the share fills and
-    dividends of the overlapping stock session. A pure option view keeps
-    only that strategy's option fills. A fill that cannot be placed is
-    left off the filtered view and counted, so the page can say so.
-    """
-    labeled = assign_fill_strategies(trades_df, classification_df)
-    if labeled is None or getattr(labeled, "empty", True) or not strategy:
-        return labeled, 0
-    classes = []
-    if classification_df is not None and not getattr(classification_df, "empty", True):
-        classes = classification_df.to_dict("records")
-    keep = []
-    excluded = 0
-    share_view = strategy in _SHARE_VIEW_STRATEGIES
-    covered_view = strategy in _COVERED_SHARE_STRATEGIES
-    option_spans = []
-    if covered_view:
-        for item in classes:
-            if str(item.get("strategy") or "") != strategy:
-                continue
-            if str(item.get("trade_group_type") or "") == "equity_session":
-                continue
-            option_spans.append(item)
-    for row in labeled.to_dict("records"):
-        assigned = row.get("strategy")
-        share = _is_share_fill(row)
-        if not share and assigned == strategy:
-            keep.append(row)
-            continue
-        if share and share_view and not covered_view and assigned == strategy:
-            keep.append(row)
-            continue
-        if share and covered_view and _share_overlaps_strategy(row, classes, option_spans):
-            keep.append(row)
-            continue
-        excluded += 1
-    if not keep:
-        return labeled.iloc[0:0].copy(), excluded
-    return pd.DataFrame(keep), excluded
-
-
-def _share_overlaps_strategy(row, classes, option_spans):
-    day = _fill_day(row.get("trade_date"))
-    tenant = str(row.get("tenant_id") or "")
-    account = str(row.get("account") or "")
-    symbol = str(row.get("symbol") or "").strip().upper()
-    session = None
-    for item in classes:
-        if str(item.get("trade_group_type") or "") != "equity_session" and "_session_" not in str(item.get("trade_symbol") or ""):
-            continue
-        if str(item.get("tenant_id") or "") != tenant:
-            continue
-        if str(item.get("account") or "") != account:
-            continue
-        if str(item.get("symbol") or "").strip().upper() != symbol:
-            continue
-        if _span_contains(day, item.get("open_date"), item.get("close_date")):
-            session = item
-            break
-    if session is None:
-        return False
-    for option in option_spans:
-        if str(option.get("tenant_id") or "") != tenant:
-            continue
-        if str(option.get("account") or "") != account:
-            continue
-        if str(option.get("symbol") or "").strip().upper() != symbol:
-            continue
-        if _spans_overlap(
-            session.get("open_date"), session.get("close_date"),
-            option.get("open_date"), option.get("close_date"),
-        ):
-            return True
-    return False
-
-
-def select_position_chart(mart_chart, fallback_chart=None, *, strategy_filtered=False):
-    """A strategy view keeps the whole-symbol daily chart.
-
-    Fallback cash charts are built from the fills on the page. After a
-    strategy filter those fills are a subset, and a short fallback can
-    land closer to the strategy headline than the whole-symbol series.
-    The unfiltered page still decides for itself whether a fallback wins.
-    """
-    if strategy_filtered or fallback_chart is None:
-        return mart_chart
-    return fallback_chart
-
-
 @app.route("/position/<symbol>")
 @login_required
 @limiter.limit("120 per minute; 2000 per hour")
@@ -3111,20 +2879,11 @@ def position_detail(symbol):
     # date, or leg filters hide earlier fills. The story engine replays only
     # rows before its first visible day, silently and split-aware.
     story_seed_trades = trades_df.copy()
-    summary_for_chart = summary_df.copy()
-    strategy_excluded_fills = 0
     if selected_strategy:
         if "strategy" in summary_df.columns:
             summary_df = summary_df[summary_df["strategy"] == selected_strategy]
-        class_rows = pd.DataFrame()
-        if tenant_scope is None or len(tenant_scope) > 0:
-            class_rows = _fetch_int_strategy_classification_by_symbol(
-                client, safe_symbol, tenant_scope
-            )
-        trades_df, strategy_excluded_fills = filter_trades_for_strategy(
-            trades_df, class_rows, selected_strategy
-        )
-        story_seed_trades = assign_fill_strategies(story_seed_trades, class_rows)
+        if "strategy" in trades_df.columns:
+            trades_df = trades_df[trades_df["strategy"] == selected_strategy]
     if selected_statuses and "status" in summary_df.columns:
         summary_df = summary_df[summary_df["status"].isin(selected_statuses)]
 
@@ -3311,8 +3070,6 @@ def position_detail(symbol):
 
     # ── Filter closed legs early so KPIs can use them ──
     # (tenant scope already narrowed to the selected account's tenant)
-    closed_legs_unfiltered = closed_legs_df.copy()
-    closed_equity_unfiltered = closed_equity_df.copy()
     if selected_strategy and not closed_legs_df.empty and "strategy" in closed_legs_df.columns:
         closed_legs_df = closed_legs_df[closed_legs_df["strategy"] == selected_strategy]
     # Defense in depth: drop ``int_closed_equity_legs`` "Cost Written Off"
@@ -3772,7 +3529,7 @@ def position_detail(symbol):
         # post-processing on the same frame.
         chart_df = _filter_df_by_tenant_ids(chart_df, tenant_scope)
         chart_df = _narrow_mart_daily_pnl_chart_df_to_summary_tenant(
-            chart_df, summary_for_chart if selected_strategy else summary_df
+            chart_df, summary_df
         )
         # Filter chart data by selected session date ranges and re-zero cumulative columns
         if leg_param and _leg_ranges and not chart_df.empty and "date" in chart_df.columns:
@@ -3846,31 +3603,18 @@ def position_detail(symbol):
     n_m = len(_chart_dates)
     kp_ref = float(kpis.get("total_return") or 0) if kpis else None
     mart_term = _chart_data_terminal(chart_data)
-    mart_chart = {
-        key: (list(value) if isinstance(value, list) else value)
-        for key, value in chart_data.items()
-    }
 
-    # Strategy views build fallback charts from the unfiltered fills and
-    # closed legs, so a later comparison cannot prefer a short subset.
-    chart_trades = story_seed_trades if selected_strategy else trades_pre_leg
-    chart_closed_legs = (
-        closed_legs_unfiltered if selected_strategy else closed_legs_pre_leg
-    )
-    chart_closed_equity = (
-        closed_equity_unfiltered if selected_strategy else closed_equity_pre_leg
-    )
-    if not chart_trades.empty:
+    if not trades_pre_leg.empty:
         # Same numbers as a direct call. The walk is pure in its inputs,
         # so a repeat view of this symbol skips it.
         _stg_key = (
             "pos_stg_chart",
             str(date.today()),
-            frame_fingerprint(chart_trades, current_df),
+            frame_fingerprint(trades_pre_leg, current_df),
         )
         ch_stg = cached_payload(
             _stg_key,
-            lambda: _cumulative_pnl_from_stg_trades(chart_trades, current_df),
+            lambda: _cumulative_pnl_from_stg_trades(trades_pre_leg, current_df),
         )
     else:
         ch_stg = None
@@ -3878,11 +3622,11 @@ def position_detail(symbol):
     _leg_key = (
         "pos_leg_chart",
         str(date.today()),
-        frame_fingerprint(chart_closed_legs, chart_closed_equity),
+        frame_fingerprint(closed_legs_pre_leg, closed_equity_pre_leg),
     )
     ch_leg = cached_payload(
         _leg_key,
-        lambda: _cumulative_pnl_from_leg_closes(chart_closed_legs, chart_closed_equity),
+        lambda: _cumulative_pnl_from_leg_closes(closed_legs_pre_leg, closed_equity_pre_leg),
     )
     n_leg = len(ch_leg["dates"]) if ch_leg and ch_leg.get("dates") else 0
 
@@ -3940,18 +3684,9 @@ def position_detail(symbol):
 
     if kpis:
         _align_position_pnl_chart_with_kpi(chart_data, kpis)
-        # The daily chart is the whole symbol. Snapping its last point to a
-        # strategy-filtered headline draws the full book, then jumps.
-        if not selected_strategy:
-            _snap_position_chart_terminal_to_breakdown(
-                chart_data, breakdown_rows
-            )
-
-    # Strategy views keep the whole-symbol daily chart, including the same
-    # point count and price line as the unfiltered page.
-    chart_data = select_position_chart(
-        mart_chart, chart_data, strategy_filtered=bool(selected_strategy)
-    )
+        _snap_position_chart_terminal_to_breakdown(
+            chart_data, breakdown_rows
+        )
 
     # Trade history rows
     trades_for_table = trades_df.copy()
@@ -4661,7 +4396,6 @@ def position_detail(symbol):
         breakdown_fees_total=round(breakdown_fees_total, 2),
         trades=trades,
         log_hidden=log_hidden,
-        strategy_excluded_fills=strategy_excluded_fills,
         legs_hidden=legs_hidden,
         review_hidden=review_hidden,
         history_before_open=history_before_open,
@@ -4692,7 +4426,6 @@ def position_detail(symbol):
         prices_through_date=prices_through_date,
         accounts=all_accounts,
         selected_account=selected_account,
-        selected_strategy=selected_strategy,
         symbol_sector=symbol_sector,
         symbol_subsector=symbol_subsector,
         symbol_company=symbol_company,

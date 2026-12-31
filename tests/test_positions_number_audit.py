@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_date_filtered_win_rate_pairs_verticals_like_the_mart():
+    from app.outcome_units import outcome_win_loss
+
     sql = (ROOT / "dbt/models/marts/positions_summary.sql").read_text()
     runtime = (ROOT / "app/positions_page.py").read_text()
     for text in (sql, runtime):
@@ -15,6 +17,30 @@ def test_date_filtered_win_rate_pairs_verticals_like_the_mart():
         assert "n_mutual" in text
     # The old date filter collapsed every same-day spread into one result.
     assert "Diagonal Put Spread',\n                'Straddle', 'Strangle'" not in runtime
+    rows = [
+        {"strategy": "Put Spread", "status": "Closed", "total_pnl": 55,
+         "tenant_id": "t", "account": "a", "user_id": 1, "symbol": "XYZ",
+         "open_date": "2026-04-02", "option_expiry": "2026-04-17",
+         "direction": "Sold", "option_strike": 90, "option_type": "P",
+         "trade_symbol": "XYZ-P90"},
+        {"strategy": "Put Spread", "status": "Closed", "total_pnl": -15,
+         "tenant_id": "t", "account": "a", "user_id": 1, "symbol": "XYZ",
+         "open_date": "2026-04-02", "option_expiry": "2026-04-17",
+         "direction": "Bought", "option_strike": 85, "option_type": "P",
+         "trade_symbol": "XYZ-P85"},
+        {"strategy": "Put Spread", "status": "Closed", "total_pnl": -40,
+         "tenant_id": "t", "account": "a", "user_id": 1, "symbol": "XYZ",
+         "open_date": "2026-04-02", "option_expiry": "2026-04-17",
+         "direction": "Sold", "option_strike": 80, "option_type": "P",
+         "trade_symbol": "XYZ-P80"},
+        {"strategy": "Put Spread", "status": "Closed", "total_pnl": 10,
+         "tenant_id": "t", "account": "a", "user_id": 1, "symbol": "XYZ",
+         "open_date": "2026-04-02", "option_expiry": "2026-04-17",
+         "direction": "Bought", "option_strike": 75, "option_type": "P",
+         "trade_symbol": "XYZ-P75"},
+    ]
+    # 90/85 nets +40. 80/75 nets -30. Two results, not one +10 day.
+    assert outcome_win_loss(rows) == (1, 1)
 
 
 def test_two_same_day_verticals_are_two_closed_results():

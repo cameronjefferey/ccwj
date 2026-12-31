@@ -1265,9 +1265,6 @@
     <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
         <div>
             <h6 class="pd-h mb-1">Cumulative P&amp;L</h6>
-            {% if selected_strategy %}
-            <p class="text-muted small mb-0">Chart is every strategy on this symbol. The headline is {{ selected_strategy }} only.</p>
-            {% endif %}
             {% if prices_through_date and has_underlying_price %}
             <p class="text-muted small mb-0" id="pnlChartPriceCaption" style="display:none;">Stock prices through {{ prices_through_date }}.</p>
             {% endif %}
@@ -2257,9 +2254,6 @@
         <h2 class="pd-h">Raw Transaction Log</h2>
         {% set trade_cash = trades | sum(attribute='amount') %}
         <p class="pd-fold-note">{{ trades|length }} fills · {{ money(trade_cash) }}</p>
-        {% if strategy_excluded_fills|default(0) %}
-        <p class="pd-fold-note">{{ strategy_excluded_fills }} fill{{ 's' if strategy_excluded_fills != 1 else '' }} could not be placed on {{ selected_strategy }} and {{ 'are' if strategy_excluded_fills != 1 else 'is' }} hidden. Open the unfiltered position to see {{ 'them' if strategy_excluded_fills != 1 else 'it' }}.</p>
-        {% endif %}
     </div>
     <div class="pd-fold-body">
         <input type="text" id="tradeSearch" class="form-control form-control-sm mb-2"
