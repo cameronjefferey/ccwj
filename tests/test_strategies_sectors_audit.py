@@ -477,6 +477,24 @@ def test_fit_filter_can_reset_the_account_scope():
     assert "plain_label" in fit.split('id="fit-notes"', 1)[1]
 
 
+def test_quantity_queries_alias_the_outer_table():
+    """BigQuery rejects a correlated name unless the outer table is aliased."""
+    from app.grouped_trades import CLASSIFICATION_GROUPS_QUERY
+    from app.strategies import DTE_MONEYNESS_QUERY
+    from app.strategy_fit import STRATEGY_FIT_OPTIONS_QUERY
+
+    checks = (
+        (CLASSIFICATION_GROUPS_QUERY, "int_strategy_classification"),
+        (DTE_MONEYNESS_QUERY, "int_option_trade_kinds"),
+        (STRATEGY_FIT_OPTIONS_QUERY, "int_option_trade_kinds"),
+    )
+    for sql, table in checks:
+        rendered = sql.format(tenant_filter="")
+        assert f"AS {table}" in rendered
+        assert f"{table}.tenant_id" in rendered
+        assert f"{table}.trade_symbol" in rendered
+
+
 def test_unequal_spreads_stay_separate_when_quantity_is_on_the_row():
     from app.grouped_trades import CLASSIFICATION_GROUPS_QUERY, group_book_trades
 
@@ -518,6 +536,7 @@ def test_covered_call_dte_note_does_not_compare_calls_with_share_rounds():
     from app.strategies import _focus_insights
 
     mixed = {
+        "strategy": "Covered Call",
         "win_rate": 40.0, "num_trades": 10, "wr_vs_overall": 0, "trend_signal": "stable",
     }
     dte = [{"dte_bucket": "0-7 DTE", "num_trades": 5, "win_rate_pct": 80.0, "total_pnl": 100}]
@@ -525,10 +544,31 @@ def test_covered_call_dte_note_does_not_compare_calls_with_share_rounds():
     assert not any("above this strategy" in text for text in texts)
 
     option_only = {
+        "strategy": "Put Spread",
         "win_rate": 40.0, "num_trades": 5, "wr_vs_overall": 0, "trend_signal": "stable",
     }
     texts = [item["text"] for item in _focus_insights(option_only, 50.0, [], dte)]
     assert any("0–7 days: 80% win rate" in text and "above this strategy" in text for text in texts)
+
+
+def test_put_spread_dte_note_survives_a_one_trade_count_gap():
+    from app.strategies import _focus_insights
+
+    # Demo-shaped gap: buckets add to 284, the card says 285.
+    card = {
+        "strategy": "Put Spread",
+        "win_rate": 40.0, "num_trades": 285, "wr_vs_overall": 0, "trend_signal": "stable",
+    }
+    dte = [{"dte_bucket": "0-7 DTE", "num_trades": 284, "win_rate_pct": 80.0, "total_pnl": 100}]
+    texts = [item["text"] for item in _focus_insights(card, 50.0, [], dte)]
+    assert any("0–7 days: 80% win rate" in text and "above this strategy" in text for text in texts)
+
+    covered = {
+        "strategy": "Covered Call",
+        "win_rate": 40.0, "num_trades": 285, "wr_vs_overall": 0, "trend_signal": "stable",
+    }
+    texts = [item["text"] for item in _focus_insights(covered, 50.0, [], dte)]
+    assert not any("above this strategy" in text for text in texts)
 
 
 def test_two_same_day_spreads_stay_two_results_on_strategies():

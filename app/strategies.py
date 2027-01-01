@@ -45,6 +45,14 @@ WHERE 1=1 {tenant_filter}
 # A holding is not an options strategy. Cards keep the dollars and drop
 # the "New" / avg-hold treatment that belongs on round-trip trades.
 HOLDING_STRATEGIES = frozenset({"Buy and Hold", "Dividend", "Crypto"})
+# These cards count the share round as well as the calls. A days-to-
+# expiration bucket is option-only, so its win rate is not "this strategy"
+# unless the two trade counts happen to match.
+SHARE_ROUND_STRATEGIES = frozenset({
+    "Covered Call",
+    "Partially Covered Call",
+    "Wheel",
+})
 
 
 STRATEGY_PERFORMANCE_QUERY = """
@@ -168,7 +176,7 @@ SELECT
       AND c.user_id IS NOT DISTINCT FROM int_option_trade_kinds.user_id
       AND c.trade_symbol = int_option_trade_kinds.trade_symbol
   ) AS quantity
-FROM `ccwj-dbt.analytics.int_option_trade_kinds`
+FROM `ccwj-dbt.analytics.int_option_trade_kinds` AS int_option_trade_kinds
 -- Settlement pending stays in this read so a partner leg is still visible.
 WHERE strategy = @strategy
   {tenant_filter}
@@ -721,12 +729,18 @@ def _focus_insights(focus_strategy, overall_win_rate, trend_months, dte_data):
                 "text": f"Win rate of {wr:.0f}% — {abs(wr_diff):.0f} points below your overall average.",
             })
 
-    # DTE sweet spot / weak spot. The card win rate includes share rounds
-    # on a Covered Call, so an option-only bucket is not "above this
-    # strategy" unless every counted trade is in the DTE breakdown.
+    # DTE sweet spot / weak spot. Covered Call, Partially Covered Call,
+    # and Wheel cards also count the share round, so an option-only
+    # bucket is not "above this strategy" unless the trade counts match.
+    # Option-only cards such as Put Spread keep the note even when the
+    # bucket sum is one trade off the card.
     if dte_data:
         dte_trades = sum(int(bucket.get("num_trades") or 0) for bucket in dte_data)
-        comparable = wr is not None and dte_trades == int(trades or 0)
+        strategy_name = str(focus_strategy.get("strategy") or "")
+        mixed_book = strategy_name in SHARE_ROUND_STRATEGIES
+        comparable = wr is not None and (
+            not mixed_book or dte_trades == int(trades or 0)
+        )
         for bucket in dte_data:
             if comparable and bucket["num_trades"] >= 3:
                 bucket_wr = bucket.get("win_rate_pct")

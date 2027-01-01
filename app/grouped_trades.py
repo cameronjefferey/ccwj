@@ -62,7 +62,7 @@ SELECT
         AND c.trade_symbol = int_strategy_classification.trade_symbol
     )
   END AS quantity
-FROM `ccwj-dbt.analytics.int_strategy_classification`
+FROM `ccwj-dbt.analytics.int_strategy_classification` AS int_strategy_classification
 WHERE strategy IS NOT NULL AND TRIM(strategy) != ''
   {tenant_filter}
 """
