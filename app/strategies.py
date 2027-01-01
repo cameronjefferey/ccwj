@@ -154,7 +154,20 @@ SELECT
   dte_bucket,
   status,
   total_pnl,
-  num_trades
+  num_trades,
+  -- Same contract count the spread pairing uses. A missing size made a
+  -- 20-lot and a 10-lot look equal when fills were unavailable.
+  (
+    SELECT MAX(GREATEST(
+      COALESCE(c.contracts_sold_to_open, 0),
+      COALESCE(c.contracts_bought_to_open, 0)
+    ))
+    FROM `ccwj-dbt.analytics.int_option_contracts` c
+    WHERE c.tenant_id IS NOT DISTINCT FROM int_option_trade_kinds.tenant_id
+      AND c.account = int_option_trade_kinds.account
+      AND c.user_id IS NOT DISTINCT FROM int_option_trade_kinds.user_id
+      AND c.trade_symbol = int_option_trade_kinds.trade_symbol
+  ) AS quantity
 FROM `ccwj-dbt.analytics.int_option_trade_kinds`
 -- Settlement pending stays in this read so a partner leg is still visible.
 WHERE strategy = @strategy
@@ -369,6 +382,9 @@ def dte_breakdown(df: pd.DataFrame, fills=None) -> list:
             rows.append({
                 "dte_bucket": bucket,
                 "num_trades": slot["num_trades"],
+                "num_winners": slot["winners"],
+                "num_losers": slot["losers"],
+                "num_decided": decided,
                 "total_pnl": round(slot["total_pnl"], 2),
                 "win_rate_pct": round(slot["winners"] / decided * 100, 1) if decided else None,
             })
@@ -392,6 +408,9 @@ def dte_breakdown(df: pd.DataFrame, fills=None) -> list:
         rows.append({
             "dte_bucket": str(bucket),
             "num_trades": int(len(chunk)),
+            "num_winners": winners,
+            "num_losers": losers,
+            "num_decided": decided,
             "total_pnl": round(float(chunk["total_pnl"].sum()), 2),
             "win_rate_pct": round(winners / decided * 100, 1) if decided else None,
         })
@@ -702,12 +721,16 @@ def _focus_insights(focus_strategy, overall_win_rate, trend_months, dte_data):
                 "text": f"Win rate of {wr:.0f}% — {abs(wr_diff):.0f} points below your overall average.",
             })
 
-    # DTE sweet spot / weak spot
+    # DTE sweet spot / weak spot. The card win rate includes share rounds
+    # on a Covered Call, so an option-only bucket is not "above this
+    # strategy" unless every counted trade is in the DTE breakdown.
     if dte_data:
+        dte_trades = sum(int(bucket.get("num_trades") or 0) for bucket in dte_data)
+        comparable = wr is not None and dte_trades == int(trades or 0)
         for bucket in dte_data:
-            if bucket["num_trades"] >= 3:
+            if comparable and bucket["num_trades"] >= 3:
                 bucket_wr = bucket.get("win_rate_pct")
-                if bucket_wr is not None and wr is not None:
+                if bucket_wr is not None:
                     gap = bucket_wr - wr
                     if gap >= 20:
                         from app.grouped_trades import plain_label

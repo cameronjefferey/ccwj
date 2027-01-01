@@ -99,6 +99,8 @@ def test_queries_exclude_settlement_pending_and_project_tenant():
     for query in (DTE_MONEYNESS_QUERY, STRATEGY_FIT_OPTIONS_QUERY):
         assert "Settlement pending" in query
         assert "tenant_id" in query
+        assert "AS quantity" in query
+        assert "contracts_sold_to_open" in query
     assert "total_pnl <= 0" not in STRATEGY_FIT_OPTIONS_QUERY
     assert "status != 'Settlement pending'" in STRATEGY_TYPE_BREAKDOWN_QUERY
     assert "positions_summary" in STRATEGY_TYPE_BREAKDOWN_QUERY
@@ -458,3 +460,106 @@ def test_phone_templates_keep_column_tables():
     assert 'class="ov-bar ov-bar-keep"' in fit
     assert "_strategies_view_switch.html" in strategies
     assert "_strategies_view_switch.html" in fit
+
+
+def test_open_only_books_do_not_show_a_zero_win_rate():
+    sectors = Path("app/templates/sectors.html").read_text()
+    fit = Path("app/templates/strategy_fit.html").read_text()
+    assert "{% if kpis.closed_trades %}{{ \"{:.0%}\".format(kpis.win_rate) }}{% else %}&mdash;{% endif %}" in sectors
+    assert "grand_total.num_winners + grand_total.num_losers" in fit
+    assert "{% else %}&mdash;{% endif %}" in fit
+
+
+def test_fit_filter_can_reset_the_account_scope():
+    fit = Path("app/templates/strategy_fit.html").read_text()
+    assert "scope_is_filtered" in fit
+    assert "url_for('strategies', view='fit', dim=dim, sector=drill_sector or none, scope='all')" in fit
+    assert "plain_label" in fit.split('id="fit-notes"', 1)[1]
+
+
+def test_unequal_spreads_stay_separate_when_quantity_is_on_the_row():
+    from app.grouped_trades import CLASSIFICATION_GROUPS_QUERY, group_book_trades
+
+    assert "AS quantity" in CLASSIFICATION_GROUPS_QUERY
+
+    def occ(root, yymmdd, cp, strike):
+        return f"{root:<6}{yymmdd}{cp}{int(round(float(strike) * 1000)):08d}"
+
+    rows = [
+        {
+            "tenant_id": "snaptrade:ira", "account": "Ira", "symbol": "XYZ",
+            "strategy": "Call Spread", "status": "Closed",
+            "trade_group_type": "option_contract", "direction": "Sold",
+            "trade_symbol": occ("XYZ", "260117", "C", 100),
+            "open_date": "2026-01-02", "close_date": "2026-01-17",
+            "option_expiry": "2026-01-17", "option_type": "Call",
+            "quantity": 20, "total_pnl": 800,
+        },
+        {
+            "tenant_id": "snaptrade:ira", "account": "Ira", "symbol": "XYZ",
+            "strategy": "Call Spread", "status": "Closed",
+            "trade_group_type": "option_contract", "direction": "Bought",
+            "trade_symbol": occ("XYZ", "260117", "C", 105),
+            "open_date": "2026-01-02", "close_date": "2026-01-17",
+            "option_expiry": "2026-01-17", "option_type": "Call",
+            "quantity": 10, "total_pnl": -200,
+        },
+    ]
+    units = [unit for unit in group_book_trades(rows) if unit.get("counts_as_trade")]
+    assert sorted(unit["pnl"] for unit in units) == [-200.0, 800.0]
+    missing = [dict(row) for row in rows]
+    for row in missing:
+        row.pop("quantity")
+    fused = [unit for unit in group_book_trades(missing) if unit.get("counts_as_trade")]
+    assert [unit["pnl"] for unit in fused] == [600.0]
+
+
+def test_covered_call_dte_note_does_not_compare_calls_with_share_rounds():
+    from app.strategies import _focus_insights
+
+    mixed = {
+        "win_rate": 40.0, "num_trades": 10, "wr_vs_overall": 0, "trend_signal": "stable",
+    }
+    dte = [{"dte_bucket": "0-7 DTE", "num_trades": 5, "win_rate_pct": 80.0, "total_pnl": 100}]
+    texts = [item["text"] for item in _focus_insights(mixed, 50.0, [], dte)]
+    assert not any("above this strategy" in text for text in texts)
+
+    option_only = {
+        "win_rate": 40.0, "num_trades": 5, "wr_vs_overall": 0, "trend_signal": "stable",
+    }
+    texts = [item["text"] for item in _focus_insights(option_only, 50.0, [], dte)]
+    assert any("0–7 days: 80% win rate" in text and "above this strategy" in text for text in texts)
+
+
+def test_two_same_day_spreads_stay_two_results_on_strategies():
+    from app.grouped_trades import group_book_trades
+    from app.strategies import dte_breakdown
+
+    def occ(root, yymmdd, cp, strike):
+        return f"{root:<6}{yymmdd}{cp}{int(round(float(strike) * 1000)):08d}"
+
+    rows = []
+    for strike, short_pnl, long_pnl in ((100, 200, -60), (110, -40, -30)):
+        rows.append({
+            "tenant_id": "snaptrade:ira", "account": "Ira", "symbol": "XYZ",
+            "strategy": "Call Spread", "status": "Closed",
+            "trade_group_type": "option_contract", "direction": "Sold",
+            "trade_symbol": occ("XYZ", "260117", "C", strike),
+            "open_date": "2026-01-02", "close_date": "2026-01-17",
+            "option_expiry": "2026-01-17", "quantity": 1, "total_pnl": short_pnl,
+            "dte_bucket": "8-30 DTE",
+        })
+        rows.append({
+            "tenant_id": "snaptrade:ira", "account": "Ira", "symbol": "XYZ",
+            "strategy": "Call Spread", "status": "Closed",
+            "trade_group_type": "option_contract", "direction": "Bought",
+            "trade_symbol": occ("XYZ", "260117", "C", strike + 5),
+            "open_date": "2026-01-02", "close_date": "2026-01-17",
+            "option_expiry": "2026-01-17", "quantity": 1, "total_pnl": long_pnl,
+            "dte_bucket": "8-30 DTE",
+        })
+    units = [unit for unit in group_book_trades(rows) if unit.get("counts_as_trade")]
+    assert sorted(unit["pnl"] for unit in units) == [-70.0, 140.0]
+    dte = dte_breakdown(pd.DataFrame(rows))
+    assert dte[0]["num_trades"] == 2
+    assert dte[0]["win_rate_pct"] == 50.0

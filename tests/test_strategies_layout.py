@@ -111,3 +111,5 @@ def test_fit_matrix_is_headline_then_matrix_then_notes():
     assert "_account_scope_filters.html" in FIT
     assert "data-ht-persist-tenants" in FIT
     assert "scope_account_choices|length > 1" in FIT
+    assert "filter-reset" in FIT
+    assert "scope='all'" in FIT

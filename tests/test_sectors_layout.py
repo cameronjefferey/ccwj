@@ -62,3 +62,4 @@ def test_account_picker_stays_in_the_page_header():
     assert "data-ht-persist-tenants" in PAGE
     assert "data-ht-preserve-query" in PAGE
     assert "scope_account_choices|length > 1" in PAGE
+    assert "kpis.closed_trades" in PAGE

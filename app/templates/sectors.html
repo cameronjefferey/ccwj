@@ -150,7 +150,7 @@
         </div>
         <div>
             <div class="ov-k" title="Closed trades only. A result of $0 is neither a win nor a loss.">{{ term('Win rate') }}</div>
-            <div class="ov-big ov-invest">{{ "{:.0%}".format(kpis.win_rate) }}</div>
+            <div class="ov-big ov-invest">{% if kpis.closed_trades %}{{ "{:.0%}".format(kpis.win_rate) }}{% else %}&mdash;{% endif %}</div>
         </div>
     </div>
     <p class="ov-line">How the book breaks down by sector.</p>
