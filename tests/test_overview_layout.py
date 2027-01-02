@@ -156,6 +156,8 @@ def test_session_trades_stay_columns_on_a_phone():
     """Fills stay a table. Phone width scrolls the wrap; it does not stack cards."""
     assert 'class="breakdown-wrap"' in PAGE
     assert 'class="tt-table"' in PAGE
+    cash = PAGE.split("Cash and fees", 1)[1].split("How this is computed", 1)[0]
+    assert 'class="breakdown-wrap"' in cash
     assert "tbody { display: block" not in STYLES
     assert ".ov-page .tt-table tbody" not in STYLES
     assert ".tt-table td:nth-child(3)" not in STYLES
@@ -212,6 +214,15 @@ def test_heatmap_fills_the_card_from_tablet_up():
     assert "color-mix" not in desk
     today = STYLES[STYLES.index(".cal-day.today"):STYLES.index(".cal-day.today") + 80]
     assert "outline: 2px solid var(--color-mirror-ink)" in today
+    watch = STYLES.split(".watch-item {", 1)[1].split("}", 1)[0]
+    assert "var(--ht-line)" in watch
+    assert "#eef2f7" not in watch
+    assert "var(--gain)" in STYLES.split(".tw-tag-cell.tw-tag-ok", 1)[1][:80]
+    assert "var(--loss)" in STYLES.split(".tw-tag-cell.tw-tag-err", 1)[1][:80]
+    assert "rgba(34,197,94" not in STYLES
+    assert "rgba(220,38,38" not in STYLES
+    bar = STYLES.split(".ov-mbar {", 1)[1].split("}", 1)[0]
+    assert "rgba(255,255,255,.85)" not in bar
 
 
 def test_today_names_the_dividend_bar_date_when_it_is_not_today():

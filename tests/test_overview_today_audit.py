@@ -553,6 +553,14 @@ def test_rendered_account_tables_match_the_header():
         app.jinja_env.get_template(name)
 
 
+def test_overview_paper_aside_masks_the_dollar_in_privacy_mode():
+    page = (ROOT / "weekly_review.html").read_text()
+    aside = page.split("{% if paper_aside %}", 1)[1].split("{% endif %}", 1)[0]
+    assert "privacy_mode" in aside
+    assert "••••" in aside
+    assert '"{:,.0f}".format(paper_aside.value)' in aside
+
+
 def test_calendar_cell_is_the_sum_of_rounded_account_deltas():
     """Two +$0.60 account moves are +$2, the day-review total, not +$1."""
     from app.weekly_review import DAILY_CALENDAR_QUERY, _calendar_display_changes
@@ -569,6 +577,24 @@ def test_calendar_cell_is_the_sum_of_rounded_account_deltas():
     sql = " ".join(DAILY_CALENDAR_QUERY.lower().split())
     assert "tenant_id" in sql
     assert "sum(" not in sql
+    assert "coalesce(delta_1d, 0)" not in sql
+
+
+def test_calendar_leaves_a_missing_day_delta_blank():
+    """A first snapshot has no prior close. That cell is blank, not $0."""
+    from app.weekly_review import DAY_ACCOUNTS_QUERY, _calendar_display_changes
+
+    day = date(2026, 6, 10)
+    later = date(2026, 6, 11)
+    changes = _calendar_display_changes(pd.DataFrame([
+        {"date": day, "tenant_id": "snaptrade:north", "account": "North", "daily_change": None},
+        {"date": later, "tenant_id": "snaptrade:north", "account": "North", "daily_change": 12.4},
+        {"date": later, "tenant_id": "snaptrade:south", "account": "South", "daily_change": None},
+    ]))
+    assert day not in changes
+    assert changes[later] == 12
+    sql = " ".join(DAY_ACCOUNTS_QUERY.lower().split())
+    assert "coalesce(delta_1d, 0)" not in sql
 
 
 def test_open_and_closed_caption_adds_up_to_the_tile():
