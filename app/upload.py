@@ -789,6 +789,11 @@ _STG_CASH_IN_ACTIONS = {
     "equity_sell", "equity_sell_short", "option_sell_to_open",
     "option_sell_to_close", "dividend", "credit_interest",
 }
+_SOURCE_ID_FILL_ACTIONS = frozenset({
+    "equity_buy", "equity_sell", "equity_sell_short",
+    "option_buy_to_open", "option_buy_to_close",
+    "option_sell_to_open", "option_sell_to_close",
+})
 
 
 def _normalize_history_action(value):
@@ -1334,6 +1339,44 @@ def _source_id_at(df, pos):
     return normalize_source_id(df.iloc[pos]["source_id"])
 
 
+def _scope_history_source_ids_to_fills(df):
+    """Ignore unstable activity ids outside priced trade fills.
+
+    SnapTrade can assign a different activity id when it re-ships deposits,
+    dividends, interest, fees, and settlements. Those rows have always used
+    economic-key dedup; treating each new id as a new event silently
+    accumulates copies across T+1 syncs. Clearing the ids here also repairs
+    rows written during the brief release window that stamped every activity.
+    """
+    source_col = next(
+        (c for c in df.columns if str(c).lower() == "source_id"), None,
+    )
+    action_col = next(
+        (c for c in df.columns if str(c).lower() == "action"), None,
+    )
+    symbol_col = next(
+        (c for c in df.columns if str(c).lower() == "symbol"), None,
+    )
+    price_col = next(
+        (c for c in df.columns if str(c).lower() == "price"), None,
+    )
+    if not all((source_col, action_col, symbol_col, price_col)):
+        return df
+    eligible = (
+        df[action_col].map(_normalize_history_action).isin(_SOURCE_ID_FILL_ACTIONS)
+        & df[symbol_col].map(lambda v: _canonicalize_seed_cell(v) != "")
+        & df[price_col].map(lambda v: _canonicalize_seed_cell(v) != "")
+        # A synthetic reinvestment Buy inherits its dividend activity id,
+        # which has the same cross-read instability as the parent coupon.
+        & ~df[source_col].map(normalize_source_id).str.endswith(":reinvest")
+    )
+    if bool((~eligible).any()):
+        df = df.copy()
+        df[source_col] = df[source_col].astype("object")
+        df.loc[~eligible, source_col] = ""
+    return df
+
+
 def _drop_identity_aware_groups(df, eligible, key_at, prefer_at):
     """Drop cross-source copies, keeping distinct broker ids.
 
@@ -1387,6 +1430,7 @@ def _dedup_history_rows(df, seed_columns):
     if "source_id" not in df.columns:
         df = df.copy()
         df["source_id"] = ""
+    df = _scope_history_source_ids_to_fills(df)
     # Same broker id is the same fill, even when a later read rewrites
     # Amount or Description. Blank ids stay on the economic passes below.
     if "source_id" in df.columns:
