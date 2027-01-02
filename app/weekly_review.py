@@ -991,16 +991,19 @@ LEFT JOIN (
 # session's date so a stale option row is not added to a newer close.
 TODAY_OPTIONS_MOVES_QUERY = _option_moves_sql("@as_of")
 
-# Dividends actually PAID today (cash landing, not the projected ex-div
-# watch list). int_dividend_events is per-event; we take the last few
-# days and let the builder pick the rows matching the movers' as-of date.
+# Dividends actually PAID on the movers' session (cash landing, not the
+# projected ex-div watch list). int_dividend_events is per-event. The
+# window matches equity/option movers (10 days ending at @as_of) so a
+# rewound Overview close still has that day's dividends. Bare
+# CURRENT_DATE() is UTC and drops the session after 8pm ET.
 TODAY_DIVIDENDS_QUERY = """
 SELECT
     symbol,
     trade_date,
     ROUND(SUM(amount), 2) AS amount
 FROM `ccwj-dbt.analytics.int_dividend_events`
-WHERE trade_date >= DATE_SUB(CURRENT_DATE(), INTERVAL 5 DAY)
+WHERE trade_date >= DATE_SUB(@as_of, INTERVAL 10 DAY)
+  AND trade_date <= @as_of
   {tenant_filter}
 GROUP BY symbol, trade_date
 -- alias resolves to the aggregate in BigQuery HAVING; SUM(amount) here
@@ -1386,7 +1389,7 @@ SELECT
     tenant_id,
     account,
     user_id,
-    ROUND(COALESCE(delta_1d, 0), 2) AS daily_change
+    ROUND(delta_1d, 2) AS daily_change
 FROM `ccwj-dbt.analytics.mart_account_snapshots_enriched`
 WHERE date >= @start_date
   AND date <= @end_date
@@ -2931,7 +2934,11 @@ def _calendar_display_changes(df, snap_cutoff=None):
                 change = None
         except (TypeError, ValueError):
             pass
-        shown = _whole_dollars(0 if change is None else change)
+        # A missing prior close is not a $0 day. Accounts and the hero
+        # already print an em dash until base_1d_value exists.
+        if change is None:
+            continue
+        shown = _whole_dollars(change)
         if shown is None:
             continue
         totals[day] = totals.get(day, 0) + shown
@@ -3779,7 +3786,7 @@ def _option_mover_tile(opt):
 
 def _build_today_movers(today_moves_df, account_total_value=None,
                         options_moves_df=None, dividends_df=None,
-                        option_fills_df=None):
+                        option_fills_df=None, session_date=None):
     """Today's biggest $ moves on currently-held symbols.
 
     Stocks (price × shares) and options (MTM drift + same-day realizations)
@@ -3829,7 +3836,9 @@ def _build_today_movers(today_moves_df, account_total_value=None,
                 "today_close": round(float(r.get("today_close") or 0), 2),
             })
 
-    extras = _today_options_and_divs(options_moves_df, dividends_df, as_of)
+    extras = _today_options_and_divs(
+        options_moves_df, dividends_df, as_of, session_date=session_date,
+    )
     as_of = as_of or extras.pop("options_as_of", None)
     extras.pop("options_as_of", None)
     extras["options"], extras["options_impact"], lot_as_of = (
@@ -3987,14 +3996,22 @@ def _rollup_option_moves(df):
     return opts, opt_as_of
 
 
-def _today_options_and_divs(options_moves_df, dividends_df, equity_as_of):
+def _session_iso(value):
+    """``YYYY-MM-DD`` for a session date, or None."""
+    day = _coerce_date(value)
+    return day.isoformat() if day else None
+
+
+def _today_options_and_divs(options_moves_df, dividends_df, equity_as_of,
+                            session_date=None):
     """Option day-moves + dividends-paid-today sub-blocks for the movers card.
 
     ``equity_as_of`` (ISO date of the equity movers' close pair) anchors
     which dividend events count as "today" — on a weekend page load the
     equity movers show Friday's move, so Friday's dividends match. When
     there is no equity as-of (options-only scope) we use the latest
-    option-mart date, falling back to the newest dividend date.
+    option-mart date. With neither, only dividends on ``session_date``
+    count. A dividend from earlier in the 10-day fetch is not "paid today".
 
     Option rows stay on that same date. ``TODAY_OPTIONS_MOVES_QUERY``
     keeps the latest mart row at or before ``@as_of``, so a symbol with
@@ -4025,14 +4042,15 @@ def _today_options_and_divs(options_moves_df, dividends_df, equity_as_of):
         out["options_as_of"] = anchor if opts else None
 
     if dividends_df is not None and not dividends_df.empty:
-        anchor = equity_as_of or opt_as_of
+        anchor = equity_as_of or opt_as_of or _session_iso(session_date)
         df = dividends_df.copy()
         df["amount"] = pd.to_numeric(df["amount"], errors="coerce").fillna(0)
         df["_iso"] = df["trade_date"].map(
             lambda d: d.isoformat() if hasattr(d, "isoformat") else str(d)[:10])
-        if anchor is None:
-            anchor = df["_iso"].max()
-        todays = df[df["_iso"] == anchor]
+        if not anchor:
+            todays = df.iloc[0:0]
+        else:
+            todays = df[df["_iso"] == anchor]
         divs = [
             {"symbol": str(r.get("symbol") or ""),
              "amount": round(float(r.get("amount") or 0), 2)}
@@ -4319,7 +4337,9 @@ def _dedupe_lot_fills(records):
     Two contract rows for the same OCC (a second user_id, a second
     account) repeat every fill. The copies double the lot cash, the
     gap check rejects the swap, and the fused 30× tile stays. Two
-    partials that differ in quantity, price, or amount stay.
+    partials that differ in quantity, price, or amount stay. Two
+    separate orders with the same quantity, price, and fees stay when
+    their ``source_id`` values differ.
     """
     seen = set()
     unique = []
@@ -4334,6 +4354,7 @@ def _dedupe_lot_fills(records):
         except (TypeError, ValueError):
             unique.append(row)
             continue
+        source_id = str(_fill_field(row, "source_id", default="") or "").strip()
         ident = (
             str(_fill_field(row, "tenant_id", default="") or ""),
             str(_fill_field(row, "account", default="") or ""),
@@ -4341,7 +4362,10 @@ def _dedupe_lot_fills(records):
             _fill_action_text(row),
             _iso_day(_fill_field(row, "trade_date", "Date", "date")),
             qty, price, amount, fee,
+            source_id,
         )
+        # Join copies of one fill share a source_id (or are both blank)
+        # and still collapse. Two orders with distinct ids stay.
         if ident in seen:
             continue
         seen.add(ident)
@@ -5070,7 +5094,13 @@ def _build_upcoming_dividends(div_df, today=None, calendar_df=None):
     return out
 
 
-_OSI_RE = __import__("re").compile(r"^(?P<root>[A-Z]+)\s+(?P<y>\d{2})(?P<m>\d{2})(?P<d>\d{2})(?P<cp>[CP])(?P<strike>\d{8})$")
+# Warehouse trade_symbol is compact (SPXW261230C07650000). Schwab CSV
+# pads the root (SPXW  261230C07650000). Whitespace is optional. The
+# YYMMDD+C/P+strike tail is fixed width, so the root is whatever sits
+# in front of it — letters, and digits when a root has them.
+_OSI_RE = __import__("re").compile(
+    r"^(?P<root>[A-Z][A-Z0-9]*)\s*(?P<y>\d{2})(?P<m>\d{2})(?P<d>\d{2})(?P<cp>[CP])(?P<strike>\d{8})$"
+)
 
 
 def _format_trade_contract(trade_symbol, symbol, anchor=None):
@@ -5086,18 +5116,12 @@ def _format_trade_contract(trade_symbol, symbol, anchor=None):
     if not ts:
         return str(symbol or "")
     compact = " ".join(ts.split())
-    m = _OSI_RE.match(compact)
-    if m:
-        import datetime as _dt
-        try:
-            exp = _dt.date(2000 + int(m.group("y")), int(m.group("m")), int(m.group("d")))
-            exp_s = _session_date_label(exp, "short", anchor)
-        except ValueError:
-            exp_s = ""
-        strike = int(m.group("strike")) / 1000.0
-        strike_s = f"${strike:,.2f}".rstrip("0").rstrip(".")
-        kind = "Call" if m.group("cp") == "C" else "Put"
-        parts = [m.group("root")]
+    parsed = _parse_occ(ts)
+    if parsed:
+        exp_s = _session_date_label(parsed["expiry"], "short", anchor)
+        strike_s = f"${parsed['strike']:,.2f}".rstrip("0").rstrip(".")
+        kind = parsed["option_type"]
+        parts = [parsed["root"]]
         if exp_s:
             parts.append(exp_s)
         parts.append(strike_s)
@@ -5109,9 +5133,14 @@ def _format_trade_contract(trade_symbol, symbol, anchor=None):
 
 
 def _parse_occ(trade_symbol):
-    """OSI core → {option_type, strike, expiry} or None."""
-    ts = " ".join(str(trade_symbol or "").split())
+    """OSI core → {root, option_type, strike, expiry, cp} or None.
+
+    Accepts the compact warehouse form and the padded Schwab form.
+    """
+    ts = " ".join(str(trade_symbol or "").upper().split())
     m = _OSI_RE.match(ts)
+    if not m:
+        m = _OSI_RE.match(ts.replace(" ", ""))
     if not m:
         return None
     try:
@@ -5119,6 +5148,8 @@ def _parse_occ(trade_symbol):
     except ValueError:
         return None
     return {
+        "root": m.group("root"),
+        "cp": m.group("cp"),
         "option_type": "Call" if m.group("cp") == "C" else "Put",
         "strike": int(m.group("strike")) / 1000.0,
         "expiry": exp,
@@ -5364,16 +5395,43 @@ _OPEN_OPTION_ACTIONS = frozenset({
 })
 
 
+_CLOSE_OPTION_ACTIONS = frozenset({
+    "option_buy_to_close", "option_sell_to_close",
+})
+
+
+def _contract_day_counts(trade_rows):
+    """Open, close, and settlement counts per same-day contract."""
+    counts = {}
+    for row in trade_rows:
+        key = _same_day_contract_key(row)
+        if not key:
+            continue
+        slot = counts.setdefault(key, {"open": 0, "close": 0, "settle": 0})
+        action = row.get("action")
+        if action in _OPEN_OPTION_ACTIONS:
+            slot["open"] += 1
+        elif action in _CLOSE_OPTION_ACTIONS:
+            slot["close"] += 1
+        elif action in _SETTLEMENT_ACTIONS:
+            slot["settle"] += 1
+    return counts
+
+
 def _group_day_open_and_settle(trade_rows):
     """Same-day open + expiry/assignment/exercise of one contract → one row.
 
     A Friday 0DTE covered call is one event (wrote it, it expired), not
-    Sold-to-open then a second Expired line. Rolls already grouped
-    different-strike pairs; this catches the same-OCC remainder.
+    Sold-to-open then a second Expired line. Merge only when that contract
+    has exactly one open and one settlement that day and no close. A
+    reopen after a close stays its own open, so the expiry cannot attach
+    to the wrong round. Rolls already grouped different-strike pairs;
+    this catches the same-OCC remainder.
     """
     if not trade_rows:
         return trade_rows
     settle = _SETTLEMENT_ACTIONS
+    day_counts = _contract_day_counts(trade_rows)
     used = set()
     out = []
     for i, row in enumerate(trade_rows):
@@ -5389,6 +5447,14 @@ def _group_day_open_and_settle(trade_rows):
             continue
         key = _same_day_contract_key(row)
         if not key:
+            out.append(row)
+            continue
+        counts = day_counts.get(key) or {}
+        if not (
+            counts.get("open") == 1
+            and counts.get("settle") == 1
+            and counts.get("close") == 0
+        ):
             out.append(row)
             continue
         match_idx = None
@@ -5472,13 +5538,7 @@ def _occ_identity(trade_symbol):
     parsed = _parse_occ(trade_symbol)
     if not parsed:
         return None
-    match = _OSI_RE.match(" ".join(str(trade_symbol or "").split()))
-    if not match:
-        return None
-    out = dict(parsed)
-    out["root"] = match.group("root")
-    out["cp"] = match.group("cp")
-    return out
+    return dict(parsed)
 
 
 def _spread_leg_meta(row):
@@ -5498,6 +5558,7 @@ def _spread_leg_meta(row):
         return None
     tid = str(row.get("tenant_id") or "").strip()
     scope = ("t", tid) if tid else ("a", str(row.get("account") or ""))
+    strategy = str(row.get("strategy") or "").strip()
     return {
         "side": side,
         "qty": qty,
@@ -5505,6 +5566,7 @@ def _spread_leg_meta(row):
         "cp": ident["cp"],
         "expiry": ident["expiry"],
         "root": ident["root"],
+        "strategy": strategy,
         "key": (
             scope,
             _option_root_match_key(ident["root"]),
@@ -5513,6 +5575,41 @@ def _spread_leg_meta(row):
             phase,
         ),
     }
+
+
+# Strategy-table labels that are one contract, not a vertical. A short
+# call and a long call five points apart stay two scalps when the
+# classification already named them that way.
+_SINGLE_LEG_STRATEGIES = frozenset({
+    "Long Call", "Long Put", "Naked Call", "Cash-Secured Put",
+    "Covered Call", "Partially Covered Call", "Protective Put",
+    "Poor Man Covered Call", "Poor Man's Covered Call",
+})
+
+
+def _spread_legs_may_pair(left, right):
+    """False when classification already marked either leg as single-leg.
+
+    A live fill the warehouse has not classified yet has a blank
+    strategy. That blank may still pair with another blank or with a
+    spread label, using the same strike and size rules. It may not pair
+    with a leg the strategy table already called Long Call, Naked Call,
+    or another single-leg trade.
+    """
+    for meta in (left, right):
+        if (meta or {}).get("strategy") in _SINGLE_LEG_STRATEGIES:
+            return False
+    return True
+
+
+def _spread_pair_cash(row, side):
+    """Cash used to break a strike tie. Opens use fill cash; closes use realized."""
+    realized = _finite_or_none((row or {}).get("realized_pnl"))
+    cash = float((row or {}).get("cash_amount") or 0)
+    figure = realized if realized is not None else cash
+    if side == "short":
+        return -figure
+    return figure
 
 
 _SPREAD_SETTLE_RANK = {
@@ -5603,28 +5700,23 @@ def _group_day_spreads(trade_rows):
     """Pair opposite sides of one vertical into a single trade.
 
     A same-day short and long of the same call or put, same expiry, same
-    size, different strikes, same account, is one spread. Rolls stay
-    rolls. A 20-lot does not pair with a 10-lot. An iron condor stays a
-    call spread plus a put spread. Settlement rows with no side stay
-    separate rather than guessing short vs long.
+    size, different strikes, same account, is one spread. The globally
+    closest unused short/long pair is joined first, so 7700/7750 beside
+    7720/7725 cannot cross into 7700/7725. Tie-breaks use strikes and
+    symbols, not fill order. Rolls stay rolls. A 20-lot does not pair
+    with a 10-lot. An iron condor stays a call spread plus a put spread.
+    Settlement rows with no side stay separate rather than guessing
+    short vs long.
     """
     if not trade_rows:
         return trade_rows
-    used = set()
-    out = []
-    for i, row in enumerate(trade_rows):
-        if i in used:
+    metas = [_spread_leg_meta(row) for row in trade_rows]
+    candidates = []
+    for i, meta in enumerate(metas):
+        if not meta or meta["side"] != "short":
             continue
-        meta = _spread_leg_meta(row)
-        if not meta:
-            out.append(row)
-            continue
-        match_idx = None
-        for j in range(i + 1, len(trade_rows)):
-            if j in used:
-                continue
-            other = _spread_leg_meta(trade_rows[j])
-            if not other or other["side"] == meta["side"]:
+        for j, other in enumerate(metas):
+            if not other or other["side"] != "long":
                 continue
             if other["key"] != meta["key"]:
                 continue
@@ -5632,13 +5724,41 @@ def _group_day_spreads(trade_rows):
                 continue
             if other["strike"] == meta["strike"]:
                 continue
-            match_idx = j
-            break
-        if match_idx is None:
-            out.append(row)
+            if not _spread_legs_may_pair(meta, other):
+                continue
+            candidates.append((
+                abs(other["strike"] - meta["strike"]),
+                _spread_pair_cash(trade_rows[i], "short"),
+                _spread_pair_cash(trade_rows[j], "long"),
+                meta["strike"],
+                other["strike"],
+                str(trade_rows[i].get("trade_symbol") or ""),
+                str(trade_rows[j].get("trade_symbol") or ""),
+                i,
+                j,
+            ))
+    candidates.sort()
+    unused = set(range(len(trade_rows)))
+    partner = {}
+    for *_tie, i, j in candidates:
+        if i not in unused or j not in unused:
             continue
-        used.add(match_idx)
-        out.append(_make_spread_row(row, trade_rows[match_idx]))
+        unused.remove(i)
+        unused.remove(j)
+        partner[i] = j
+        partner[j] = i
+    emitted = set()
+    out = []
+    for i, row in enumerate(trade_rows):
+        if i in emitted:
+            continue
+        if i in partner:
+            j = partner[i]
+            emitted.add(i)
+            emitted.add(j)
+            out.append(_make_spread_row(row, trade_rows[j]))
+            continue
+        out.append(row)
     return out
 
 
@@ -5940,6 +6060,14 @@ def _day_trades_spec(tenant_filter, day):
     )
 
 
+def _dividends_spec(tenant_filter, as_of):
+    """Dividends paid in the 10-day window ending on the movers' session."""
+    return (
+        TODAY_DIVIDENDS_QUERY.format(tenant_filter=tenant_filter),
+        _moves_job_config(as_of),
+    )
+
+
 def _review_session_cutoff_and_trade_query(
         tenant_filter, user_today, market_session, initial_session_date,
         batch, *, et_today=None):
@@ -6032,7 +6160,7 @@ def build_daily_review_batch(tenant_filter, today, this_week, trades_as_of=None,
             TODAY_OPTIONS_MOVES_QUERY.format(tenant_filter=tenant_filter),
             _moves_job_config(as_of),
         ),
-        "today_dividends": TODAY_DIVIDENDS_QUERY.format(tenant_filter=tenant_filter),
+        "today_dividends": _dividends_spec(tenant_filter, as_of),
         "upcoming_divs": UPCOMING_DIVIDENDS_QUERY.format(tenant_filter=tenant_filter),
         "ex_div_calendar": EX_DIV_CALENDAR_QUERY.format(tenant_filter=tenant_filter),
         "weekly_trades": (WEEKLY_TRADES_MART_QUERY.format(tenant_filter=tenant_filter), week_cfg),
@@ -6089,7 +6217,7 @@ def build_today_batch(tenant_filter, today):
             TODAY_OPTIONS_MOVES_QUERY.format(tenant_filter=tenant_filter),
             _moves_job_config(today),
         ),
-        "today_dividends": TODAY_DIVIDENDS_QUERY.format(tenant_filter=tenant_filter),
+        "today_dividends": _dividends_spec(tenant_filter, today),
         "today_trades": (
             DAY_TRADES_QUERY.format(tenant_filter=tenant_filter),
             bigquery.QueryJobConfig(query_parameters=[
@@ -6761,6 +6889,7 @@ def weekly_review():
                 options_moves_df=batch.get("today_options_moves", pd.DataFrame()),
                 dividends_df=batch.get("today_dividends", pd.DataFrame()),
                 option_fills_df=batch.get("today_trades", pd.DataFrame()),
+                session_date=snap_cutoff,
             )
             # DATE-HONEST LABELING: the movers pair is anchored on the
             # latest close in the warehouse, which is FRIDAY all weekend
@@ -7187,6 +7316,7 @@ def today_view():
                 options_moves_df=batch.get("today_options_moves", pd.DataFrame()),
                 dividends_df=batch.get("today_dividends", pd.DataFrame()),
                 option_fills_df=batch.get("today_trades", pd.DataFrame()),
+                session_date=today,
             )
             _tm = context["today_movers"]
             if _tm.get("as_of"):
@@ -7268,7 +7398,7 @@ DAY_ACCOUNTS_QUERY = """
 SELECT
     tenant_id, account, user_id, date,
     account_value,
-    ROUND(COALESCE(delta_1d, 0), 2) AS delta_1d
+    ROUND(delta_1d, 2) AS delta_1d
 FROM `ccwj-dbt.analytics.mart_account_snapshots_enriched`
 WHERE date = @day
   {tenant_filter}
@@ -7383,7 +7513,7 @@ WITH raw AS (
     SELECT
         tenant_id, account, user_id, trade_date, action, trade_symbol,
         underlying_symbol, description, quantity, price, amount, fees,
-        instrument_type, option_expiry
+        instrument_type, option_expiry, source_id
     FROM `ccwj-dbt.analytics.stg_history`
     WHERE (
         trade_date = @day
@@ -7500,6 +7630,7 @@ history_rows AS (
         f.tenant_id, f.account, f.user_id, f.trade_date, f.action,
         f.trade_symbol, f.underlying_symbol, f.description, f.quantity,
         f.price, f.amount, f.fees, f.instrument_type, f.option_expiry,
+        f.source_id,
         CASE
             WHEN f.action IN ('equity_sell', 'equity_sell_short')
                 THEN e.realized_pnl
@@ -7575,6 +7706,7 @@ settlements AS (
             ELSE 'Call'
         END AS instrument_type,
         c.option_expiry,
+        CAST(NULL AS STRING) AS source_id,
         d.realized_pnl,
         c.direction
     FROM contract_rows c
@@ -7626,14 +7758,27 @@ legs AS (
 SELECT
     c.tenant_id, c.account, c.user_id, c.trade_date, c.action, c.trade_symbol,
     c.underlying_symbol, c.description, c.quantity, c.price, c.amount,
-    c.fees, c.instrument_type, c.option_expiry, c.realized_pnl,
+    c.fees, c.instrument_type, c.option_expiry, c.source_id, c.realized_pnl,
     c.direction,
-    l.open_date AS leg_open_date
+    l.open_date AS leg_open_date,
+    s.strategy
 FROM combined c
 LEFT JOIN legs l
     ON (c.tenant_id IS NOT DISTINCT FROM l.tenant_id)
    AND UPPER(TRIM(c.underlying_symbol)) = UPPER(TRIM(l.symbol))
    AND l.rn = 1
+LEFT JOIN (
+    SELECT
+        tenant_id,
+        trade_symbol,
+        ANY_VALUE(strategy) AS strategy
+    FROM `ccwj-dbt.analytics.int_strategy_classification`
+    WHERE trade_symbol IS NOT NULL
+      {tenant_filter}
+    GROUP BY 1, 2
+) s
+    ON (c.tenant_id IS NOT DISTINCT FROM s.tenant_id)
+   AND c.trade_symbol = s.trade_symbol
 ORDER BY c.underlying_symbol, ABS(c.amount) DESC
 """
 
@@ -8005,6 +8150,12 @@ def _split_day_fills(trades_df, label_map=None, tag_rows=None, anchor=None):
             "account": label_map.get(tenant_id, str(r.get("account") or "")),
             "is_option": action.startswith("option_"),
             "direction": direction,
+            "strategy": (
+                ""
+                if "strategy" not in getattr(r, "index", ())
+                or pd.isna(r.get("strategy"))
+                else str(r.get("strategy") or "").strip()
+            ),
             "leg_open_date": _coerce_date(r.get("leg_open_date")),
             "trade_date": trade_date,
         }
@@ -8140,10 +8291,15 @@ def day_detail(day_str):
     account_rows = []
     total_value = 0.0
     total_delta = 0.0
+    delta_seen = False
     for _, r in accounts_df.sort_values("account_value", ascending=False).iterrows():
         value = float(r.get("account_value") or 0)
-        delta = float(r.get("delta_1d") or 0)
-        prev_value = value - delta
+        raw_delta = r.get("delta_1d")
+        try:
+            delta = None if raw_delta is None or pd.isna(raw_delta) else float(raw_delta)
+        except (TypeError, ValueError):
+            delta = None
+        prev_value = (value - delta) if delta is not None else None
         account_rows.append({
             "tenant_id": str(r.get("tenant_id") or ""),
             "label": _privacy_account_label(
@@ -8154,12 +8310,22 @@ def day_detail(day_str):
             "delta": delta,
             "display_value": _whole_dollars(value),
             "display_delta": _whole_dollars(delta),
-            "delta_pct": (delta / prev_value * 100) if prev_value else None,
+            "delta_pct": (
+                (delta / prev_value * 100)
+                if delta is not None and prev_value
+                else None
+            ),
         })
         total_value += value
-        total_delta += delta
-    prev_total = total_value - total_delta
-    total_delta_pct = (total_delta / prev_total * 100) if prev_total else None
+        if delta is not None:
+            total_delta += delta
+            delta_seen = True
+    if not delta_seen:
+        total_delta = None
+        total_delta_pct = None
+    else:
+        prev_total = total_value - total_delta
+        total_delta_pct = (total_delta / prev_total * 100) if prev_total else None
     display_total_value = _sum_ints(row.get("display_value") for row in account_rows)
     display_total_delta = _sum_ints(row.get("display_delta") for row in account_rows)
 

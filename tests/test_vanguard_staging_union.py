@@ -79,6 +79,7 @@ def test_vanguard_adapters_project_seed_columns():
     for col in (
         "Account", "user_id", "tenant_id", "Date", "Action", "Symbol",
         "Description", "Quantity", "Price", "fees_and_comm", "Amount",
+        "source_id",
     ):
         assert col in history
     assert "broker_history_rows('vanguard')" in history

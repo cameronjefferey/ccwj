@@ -32,6 +32,11 @@ def test_stable_account_name_uses_last_four_when_available():
     assert name == "Fidelity ••••5678"
 
 
+def test_stable_account_name_turns_a_hyphenated_paper_slug_into_alpaca():
+    assert _snap._stable_account_name("ALPACA-PAPER", None) == "Alpaca Paper Account"
+    assert _snap._stable_account_name("ALPACA-PAPER", "9999") == "Alpaca Paper ••••9999"
+
+
 # ---------------------------------------------------------------------------
 # _group_accounts_by_connection — broker-connection grouping for the
 # accounts page (reconnect is a connection-level action, not per-account).

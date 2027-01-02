@@ -127,7 +127,8 @@ SELECT
     h.quantity,
     h.price,
     h.fees,
-    h.amount
+    h.amount,
+    h.source_id
 FROM `{_PROJECT}.stg_history` h
 JOIN closed c
   ON h.tenant_id = c.tenant_id
@@ -297,7 +298,12 @@ def _query_rows(client, bigquery, sql, user_id, tenant_ids, week_start=None):
     pinned = week_start if week_start is not None and "@week_start" in sql else None
     cfg = bigquery.QueryJobConfig(
         query_parameters=_scope_params(bigquery, user_id, tenant_ids, pinned))
-    return [dict(r) for r in client.query(sql, job_config=cfg).result()]
+    from app.stg_history_source_id import query_with_source_id_fallback
+
+    return [
+        dict(r)
+        for r in query_with_source_id_fallback(client, sql, job_config=cfg).result()
+    ]
 
 
 def _build_weekly_summary(client, bigquery, user_id, tenant_ids, week_start=None):

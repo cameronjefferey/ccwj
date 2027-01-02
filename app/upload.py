@@ -29,6 +29,10 @@ from app.seed_store import (
     write_seed_csvs as _seed_store_write,
 )
 from app.sync_log import log_sync_failure, redact_sync_log
+from app.history_fill_identity import (
+    collapse_positions_by_identity,
+    normalize_source_id,
+)
 
 
 # Every seed writer performs a read/merge/write against the same three raw
@@ -189,6 +193,9 @@ HISTORY_SEED_COLUMNS = [
     "Account", "user_id", "tenant_id",
     "Date", "Action", "Symbol", "Description",
     "Quantity", "Price", "fees_and_comm", "Amount",
+    # Broker activity or order id (``activity:…`` / ``order:…``). Blank
+    # on CSV rows and on seed rows written before this column existed.
+    "source_id",
 ]
 CURRENT_SEED_COLUMNS = [
     "Account", "user_id", "tenant_id",
@@ -1321,6 +1328,34 @@ def _drop_estimated_fee_shadows(df):
     return df.loc[keep].reset_index(drop=True)
 
 
+def _source_id_at(df, pos):
+    if "source_id" not in df.columns:
+        return ""
+    return normalize_source_id(df.iloc[pos]["source_id"])
+
+
+def _drop_identity_aware_groups(df, eligible, key_at, prefer_at):
+    """Drop cross-source copies, keeping distinct broker ids.
+
+    ``eligible`` is a boolean Series. ``key_at(pos)`` is the economic
+    key. ``prefer_at(pos)`` is lower for the row that should win a
+    same-fill collision.
+    """
+    groups = {}
+    for pos in range(len(df)):
+        if not bool(eligible.iloc[pos]):
+            continue
+        groups.setdefault(key_at(pos), []).append(pos)
+    drop = set()
+    for positions in groups.values():
+        drop |= collapse_positions_by_identity(
+            positions,
+            lambda pos, _df=df: _source_id_at(_df, pos),
+            prefer_at,
+        )
+    return drop
+
+
 def _dedup_history_rows(df, seed_columns):
     """Collapse byte-different but value-identical history rows.
 
@@ -1333,10 +1368,12 @@ def _dedup_history_rows(df, seed_columns):
     every UI surface).
 
     Match grain: the trade key columns from ``seed_columns``,
-    excluding ``account`` and ``user_id`` (tenant metadata, not part
-    of the trade's identity). Last-write-wins on collision so a fresh
-    sync always overrides a stale row when both are pinned to the
-    syncing user.
+    excluding ``account``, ``user_id``, and ``source_id``. Account and
+    user id are tenant metadata. ``source_id`` is applied after the
+    exact-key group is built: two orders with different ids stay two
+    rows, and a pre-id seed row collapses into its re-synced twin.
+    Putting ``source_id`` on the exact key left blank-symbol fees and
+    interest duplicated, because later passes skip those rows.
 
     Bug shipped May 2026 (commit ``cafc0713``: Sara Investment ASTS
     x2 — both float-drift forms in one Schwab sync response, the
@@ -1347,12 +1384,33 @@ def _dedup_history_rows(df, seed_columns):
     """
     if df is None or df.empty:
         return df
+    if "source_id" not in df.columns:
+        df = df.copy()
+        df["source_id"] = ""
+    # Same broker id is the same fill, even when a later read rewrites
+    # Amount or Description. Blank ids stay on the economic passes below.
+    if "source_id" in df.columns:
+        sid = df["source_id"].map(normalize_source_id)
+        tenant = (
+            df["tenant_id"].map(lambda v: str(v or "").strip())
+            if "tenant_id" in df.columns
+            else ""
+        )
+        identified = sid != ""
+        if bool(identified.any()):
+            keyed = df.loc[identified].copy()
+            keyed["_sid"] = sid.loc[identified]
+            keyed["_tid"] = tenant.loc[identified] if hasattr(tenant, "loc") else tenant
+            keep_ids = ~keyed.duplicated(subset=["_tid", "_sid"], keep="last")
+            drop_ids = set(keyed.index[~keep_ids])
+            if drop_ids:
+                df = df.drop(index=list(drop_ids)).reset_index(drop=True)
     # ``account`` and ``user_id`` are informational metadata, not part of
     # the trade's identity. ``tenant_id`` IS part of the dedup key under
     # v2 (see docs/V2_TENANT_KEY_DESIGN.md).
     key_cols = [
         c for c in seed_columns
-        if str(c).lower() not in ("account", "user_id")
+        if str(c).lower() not in ("account", "user_id", "source_id")
     ]
     if not key_cols:
         return df
@@ -1360,8 +1418,25 @@ def _dedup_history_rows(df, seed_columns):
     for c in key_cols:
         if c in canon.columns:
             canon[c] = canon[c].map(lambda v, _c=c: _canonicalize_key_cell(_c, v))
-    keep_mask = ~canon.duplicated(subset=key_cols, keep="last")
-    df = df.loc[keep_mask].reset_index(drop=True)
+    # Exact-key groups, then identity. A legacy row with no source_id
+    # and the same fee re-synced with an id are one row. Two fills with
+    # different ids stay two rows even when every other cell matches.
+    groups = {}
+    for pos in range(len(df)):
+        key = tuple(canon.iloc[pos][c] for c in key_cols)
+        groups.setdefault(key, []).append(pos)
+    drop_exact = set()
+    for positions in groups.values():
+        drop_exact |= collapse_positions_by_identity(
+            positions,
+            lambda pos, _df=df: _source_id_at(_df, pos),
+            lambda pos, _df=df: (
+                0 if _source_id_at(_df, pos) else 1,
+                -pos,
+            ),
+        )
+    if drop_exact:
+        df = df.loc[[i not in drop_exact for i in range(len(df))]].reset_index(drop=True)
 
     # ---- Second pass: cross-source dedup -----------------------------------
     # SnapTrade has TWO sources of truth for the same trade. The
@@ -1387,12 +1462,13 @@ def _dedup_history_rows(df, seed_columns):
     # omitted because they're the cells the two sources legitimately
     # disagree on.
     #
-    # Risk analysis for omitting Amount: two trades with identical
-    # Date+Action+Symbol+Quantity+Price are the same fill. Amount can
-    # still differ by the commission (order gross 7,770 vs activity
-    # net 7,757.78 on the Oct 1 SPXW short). That is one fill. The
-    # longer activity description wins, so the statement net replaces
-    # the gross. Putting Amount back on this key would keep both.
+    # Amount stays off this key: the same fill can be gross on the
+    # order and net on the activity (Oct 1 SPXW short, 7,770 vs
+    # 7,757.78). Distinct orders with the same Date+Action+Symbol+
+    # Quantity+Price stay separate when their source_id values differ.
+    # A blank source_id still collapses, which is the CSV re-upload
+    # case. The longer activity description wins a cross-source pair,
+    # so the statement net replaces the gross.
     #
     # On collision, prefer the row with the LONGER non-empty
     # Description (heuristic: activities-source has the broker's
@@ -1463,42 +1539,44 @@ def _dedup_history_rows(df, seed_columns):
     # make the description longer than the activity, which used to keep
     # the estimate. Real wording wins even when it is shorter; length
     # only breaks a tie between two real descriptions.
-    order = sorted(
-        range(len(df)),
-        key=lambda i: _description_preference(df["Description"].iloc[i]),
-    )
-
-    seen: set = set()
-    winners: dict = {}
-    drop_positions: set = set()
     fee_col = next((c for c in df.columns if str(c).lower() == "fees_and_comm"), None)
     amount_col = next((c for c in df.columns if str(c).lower() == "amount"), None)
     qty_col = next((c for c in df.columns if str(c).lower() == "quantity"), None)
     action_col = next((c for c in df.columns if str(c).lower() == "action"), None)
     date_col = next((c for c in df.columns if str(c).lower() == "date"), None)
-    for pos in order:
-        if not bool(eligible.iloc[pos]):
-            continue  # non-fill event — never cross-source deduped
-        key = tuple(canon2.iloc[pos][c] for c in cross_key_cols)
-        if key in seen:
-            # The longer description (the activity) wins, but Schwab's
-            # activity often has fee 0/null and a gross Amount while the
-            # order row carries the commission. Copy that fee onto the
-            # survivor so stg_history can net it. A statement amount that
-            # is already net does not match qty × price × 100, so the
-            # staging guard will not charge the fee twice.
-            keep = winners.get(key)
-            if fee_col and keep is not None:
+
+    def _pass2_key(pos):
+        return tuple(canon2.iloc[pos][c] for c in cross_key_cols)
+
+    def _pass2_prefer(pos):
+        # Lower wins. Same preference order as the old sort.
+        pref = _description_preference(df["Description"].iloc[pos])
+        return (pref, pos)
+
+    drop_positions = _drop_identity_aware_groups(
+        df, eligible, _pass2_key, _pass2_prefer,
+    )
+    # Copy a dropped order's fee onto the surviving activity. Schwab's
+    # activity often has fee 0/null and a gross Amount while the order
+    # row carries the commission.
+    if drop_positions and fee_col:
+        groups = {}
+        for pos in range(len(df)):
+            if not bool(eligible.iloc[pos]):
+                continue
+            groups.setdefault(_pass2_key(pos), []).append(pos)
+        for positions in groups.values():
+            kept = [p for p in positions if p not in drop_positions]
+            dropped = [p for p in positions if p in drop_positions]
+            if not kept or not dropped:
+                continue
+            keep = min(kept, key=_pass2_prefer)
+            for pos in dropped:
                 keep_fee = _safe_fee_amount(df.at[keep, fee_col])
                 drop_fee = _safe_fee_amount(df.at[pos, fee_col])
                 drop_desc = str(df.at[pos, "Description"] or "")
                 keep_desc = str(df.at[keep, "Description"] or "")
                 drop_is_estimate = _ESTIMATED_FEE_MARK in drop_desc.lower()
-                # The statement fee wins, including 0 on a cash settlement.
-                # Copying the estimate onto that row netted 16.45 / 11.45
-                # into −$3,598.88 instead of −$3,574.44. A bare order symbol
-                # with a blank fee still takes the estimate so the gross
-                # open becomes the net.
                 statement_fee_wins = drop_is_estimate and _statement_keeps_its_fee(
                     df.at[keep, action_col] if action_col else "",
                     keep_desc,
@@ -1507,10 +1585,6 @@ def _dedup_history_rows(df, seed_columns):
                 )
                 if not keep_fee and drop_fee and not statement_fee_wins:
                     df.at[keep, fee_col] = drop_fee
-                    # The survivor is often a stored order row whose
-                    # Amount is still gross. Net it once. A later activity
-                    # whose Amount is already net does not match gross, so
-                    # this does not subtract the fee again.
                     if amount_col and qty_col and price_col and action_col:
                         df.at[keep, amount_col] = _net_gross_option_amount(
                             df.at[keep, amount_col],
@@ -1523,10 +1597,6 @@ def _dedup_history_rows(df, seed_columns):
                         df.at[keep, "Description"] = (
                             f"{keep_desc} {_ESTIMATED_FEE_MARK}"
                         ).strip()
-            drop_positions.add(pos)
-        else:
-            seen.add(key)
-            winners[key] = pos
     if drop_positions:
         keep_mask2 = [i not in drop_positions for i in range(len(df))]
         df = df.loc[keep_mask2].reset_index(drop=True)
@@ -1557,14 +1627,8 @@ def _dedup_history_rows(df, seed_columns):
             lambda v: _normalize_history_action(v) == "cash_transfer"
         )
     )
-    desc_lens3 = df["Description"].fillna("").astype(str).str.len()
-    order3 = (-desc_lens3.to_numpy()).argsort(kind="stable")
-    seen3: set = set()
-    drop3: set = set()
-    for pos in order3:
-        if not bool(eligible3.iloc[pos]):
-            continue
-        key3 = (
+    def _pass3_key(pos):
+        return (
             _canonicalize_date_mdy(df.iloc[pos][date_col]),
             _normalize_history_action(df.iloc[pos][action_col]),
             _canonicalize_key_cell(sym_col, df.iloc[pos][sym_col]),
@@ -1574,10 +1638,13 @@ def _dedup_history_rows(df, seed_columns):
                 df.iloc[pos][action_col], df.iloc[pos][amount_col],
             ),
         )
-        if key3 in seen3:
-            drop3.add(pos)
-        else:
-            seen3.add(key3)
+
+    drop3 = _drop_identity_aware_groups(
+        df,
+        eligible3,
+        _pass3_key,
+        lambda pos: (-len(str(df.at[pos, "Description"] or "")), pos),
+    )
     if drop3:
         keep_mask3 = [i not in drop3 for i in range(len(df))]
         df = df.loc[keep_mask3].reset_index(drop=True)
@@ -1595,14 +1662,8 @@ def _dedup_history_rows(df, seed_columns):
         df[sym_col].map(lambda v: _canonicalize_seed_cell(v) != "")
         & ~qty_blank
     )
-    desc_lens4 = df["Description"].fillna("").astype(str).str.len()
-    order4 = (-desc_lens4.to_numpy()).argsort(kind="stable")
-    seen4: set = set()
-    drop4: set = set()
-    for pos in order4:
-        if not bool(eligible4.iloc[pos]):
-            continue
-        key4 = (
+    def _pass4_key(pos):
+        return (
             _canonicalize_date_mdy(df.iloc[pos][date_col]),
             _normalize_history_action(df.iloc[pos][action_col]),
             _canonicalize_key_cell(sym_col, df.iloc[pos][sym_col]),
@@ -1611,10 +1672,13 @@ def _dedup_history_rows(df, seed_columns):
                 df.iloc[pos][action_col], df.iloc[pos][amount_col],
             ),
         )
-        if key4 in seen4:
-            drop4.add(pos)
-        else:
-            seen4.add(key4)
+
+    drop4 = _drop_identity_aware_groups(
+        df,
+        eligible4,
+        _pass4_key,
+        lambda pos: (-len(str(df.at[pos, "Description"] or "")), pos),
+    )
     if drop4:
         keep_mask4 = [i not in drop4 for i in range(len(df))]
         df = df.loc[keep_mask4].reset_index(drop=True)

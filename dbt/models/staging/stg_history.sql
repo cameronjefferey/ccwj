@@ -221,6 +221,7 @@ cleaned as (
         {{ parse_seed_number('price') }} as price,
         coalesce({{ parse_seed_number('fees_and_comm') }}, 0) as fees,
         coalesce({{ parse_seed_number('amount') }}, 0) as amount_raw,
+        nullif(trim(cast(source_id as string)), '') as source_id,
         _row_seq
 
     from osi_split
@@ -700,31 +701,125 @@ est_fee_shadow as (
 -- this rank — distinct expiries share an empty Symbol and must not
 -- fuse. Estimated-fee shadows (different price or a one-day posting
 -- lag) are already flagged and left out of this rank.
-fill_ranked as (
+--
+-- Two separate orders can share that same grain (same contract, size,
+-- and premium on one day). When source_id is present, keep every
+-- distinct activity id and every unpaired order id. Pair order rows
+-- with activity rows one-to-one and keep the activity. A blank
+-- source_id is an older copy of an identified fill and drops once an
+-- id is present. Blank ids with no identified sibling still collapse
+-- to one row — CSV uploads have no broker id.
+fill_candidates as (
     select
         d.* except (drop_est_fee_shadow),
-        row_number() over (
-            -- BigQuery rejects FLOAT64 in a window PARTITION BY
-            -- (run 37091190523: "Partitioning by expressions of type
-            -- FLOAT64 is not allowed"). Cast the check-2 grain.
-            partition by
-                d.tenant_id,
-                d.trade_date,
-                d.action,
-                d.trade_symbol,
-                cast(d.quantity as string),
-                cast(round(d.price, 4) as string)
-            order by
-                d.fee_adjusted asc,
-                length(coalesce(d.description, '')) desc,
-                abs(d.amount) asc,
-                d.amount asc
-        ) as _fill_rank
+        case
+            when starts_with(coalesce(d.source_id, ''), 'activity:') then 'activity'
+            when starts_with(coalesce(d.source_id, ''), 'order:') then 'order'
+            when nullif(trim(coalesce(d.source_id, '')), '') is not null then 'other'
+            else ''
+        end as _sid_kind
     from est_fee_shadow d
     where d.trade_symbol is not null
       and d.price is not null
       and not d.drop_est_fee_shadow
 ),
+
+fill_ranked as (
+    select
+        c.*,
+        count(distinct if(c._sid_kind = 'activity', c.source_id, null)) over (
+            partition by
+                c.tenant_id, c.trade_date, c.action, c.trade_symbol,
+                cast(c.quantity as string), cast(round(c.price, 4) as string)
+        ) as _n_activity,
+        count(distinct if(c._sid_kind = 'order', c.source_id, null)) over (
+            partition by
+                c.tenant_id, c.trade_date, c.action, c.trade_symbol,
+                cast(c.quantity as string), cast(round(c.price, 4) as string)
+        ) as _n_order,
+        count(distinct if(c._sid_kind = 'other', c.source_id, null)) over (
+            partition by
+                c.tenant_id, c.trade_date, c.action, c.trade_symbol,
+                cast(c.quantity as string), cast(round(c.price, 4) as string)
+        ) as _n_other,
+        countif(c._sid_kind = '') over (
+            partition by
+                c.tenant_id, c.trade_date, c.action, c.trade_symbol,
+                cast(c.quantity as string), cast(round(c.price, 4) as string)
+        ) as _n_blank,
+        row_number() over (
+            partition by
+                c.tenant_id, c.trade_date, c.action, c.trade_symbol,
+                cast(c.quantity as string), cast(round(c.price, 4) as string),
+                c._sid_kind
+            order by
+                c.fee_adjusted asc,
+                length(coalesce(c.description, '')) desc,
+                abs(c.amount) asc,
+                c.amount asc
+        ) as _blank_kind_rank,
+        row_number() over (
+            partition by
+                c.tenant_id, c.trade_date, c.action, c.trade_symbol,
+                cast(c.quantity as string), cast(round(c.price, 4) as string),
+                c._sid_kind,
+                coalesce(c.source_id, '')
+            order by
+                c.fee_adjusted asc,
+                length(coalesce(c.description, '')) desc,
+                abs(c.amount) asc,
+                c.amount asc
+        ) as _id_rank,
+        row_number() over (
+            partition by
+                c.tenant_id, c.trade_date, c.action, c.trade_symbol,
+                cast(c.quantity as string), cast(round(c.price, 4) as string),
+                c._sid_kind
+            order by
+                c.fee_adjusted asc,
+                length(coalesce(c.description, '')) desc,
+                abs(c.amount) asc,
+                c.amount asc,
+                coalesce(c.source_id, '')
+        ) as _kind_rank,
+        row_number() over (
+            partition by
+                c.tenant_id, c.trade_date, c.action, c.trade_symbol,
+                cast(c.quantity as string), cast(round(c.price, 4) as string)
+            order by
+                c.fee_adjusted asc,
+                length(coalesce(c.description, '')) desc,
+                abs(c.amount) asc,
+                c.amount asc
+        ) as _blank_fill_rank
+    from fill_candidates c
+),
+
+fill_kept as (
+    select * except (
+        _sid_kind, _n_activity, _n_order, _n_other, _n_blank,
+        _id_rank, _kind_rank, _blank_kind_rank, _blank_fill_rank
+    )
+    from fill_ranked
+    where _id_rank = 1
+      and (
+          _sid_kind in ('activity', 'other')
+          or (
+              _sid_kind = 'order'
+              and _kind_rank > if(_n_activity > 0, _n_activity, _n_blank)
+          )
+          or (
+              _sid_kind = ''
+              and _n_activity = 0
+              and _n_other = 0
+              and (
+                  (_n_order = 0 and _blank_fill_rank = 1)
+                  or (_n_order > 0 and _blank_kind_rank <= _n_order)
+              )
+          )
+      )
+),
+
 
 -- Settlements (expired / assigned / exercised) usually have a blank
 -- price, so fill_ranked never sees them, and the upload dedup skips
@@ -760,9 +855,8 @@ blank_price_ranked as (
 ),
 
 history_rows as (
-    select * except (_fill_rank)
-    from fill_ranked
-    where _fill_rank = 1
+    select *
+    from fill_kept
 
     union all
 
@@ -782,7 +876,7 @@ select
     account, user_id, tenant_id,
     trade_date, action_raw, action, trade_symbol, underlying_symbol,
     option_expiry, option_strike, option_type, instrument_type, description,
-    quantity, price, fees, amount
+    quantity, price, fees, amount, source_id
 from history_rows
 -- CURRENCY_USD / CUSIP-shaped tickers are FX conversion noise, not trades.
 -- Deposits and withdrawals ship with a NULL Symbol. ``NULL !=

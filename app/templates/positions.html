@@ -798,10 +798,10 @@
                 </thead>
                 <tbody>
                     {% for row in symbol_rows %}
-                    <tr data-href="{{ scoped_url('position_detail', symbol=row.symbol, strategy=selected_strategy, status=selected_statuses, subsector=selected_subsector, sector=selected_sector, tag=selected_tag, start_date=selected_start_date, end_date=selected_end_date) }}">
+                    <tr data-href="{{ scoped_url('position_detail', symbol=row.symbol, strategy=selected_strategy, status=selected_statuses, subsector=selected_subsector, sector=selected_sector, tag=selected_tag) }}">
                         <td data-label="Account" data-val="{{ (row.account_display or row.account) | account_label(row.tenant_id) }}">{{ (row.account_display or row.account) | account_label(row.tenant_id) }}</td>
                         <td class="fw-semibold" data-label="Symbol">
-                            <a href="{{ scoped_url('position_detail', symbol=row.symbol, strategy=selected_strategy, status=selected_statuses, subsector=selected_subsector, sector=selected_sector, tag=selected_tag, start_date=selected_start_date, end_date=selected_end_date) }}" class="text-decoration-none" data-symbol="{{ row.symbol }}">
+                            <a href="{{ scoped_url('position_detail', symbol=row.symbol, strategy=selected_strategy, status=selected_statuses, subsector=selected_subsector, sector=selected_sector, tag=selected_tag) }}" class="text-decoration-none" data-symbol="{{ row.symbol }}">
                                 {{ row.symbol }}
                             </a>
                             <span class="pos-acct">{{ (row.account_display or row.account) | account_label(row.tenant_id) }}</span>

@@ -168,6 +168,15 @@
     <p class="lede">
         Daily account value over time, broken into cash, equity, and option positions.
     </p>
+    {% if paper_only %}
+    <p class="lede">These figures are the paper account.</p>
+    {% endif %}
+    {% if paper_aside %}
+    <p class="lede">Paper account value{% if paper_aside.value is not none %} {% if privacy_mode %}••••{% else %}${{ "{:,.0f}".format(paper_aside.value) }}{% endif %}{% endif %}
+        · not in this total ·
+        <a href="{{ url_for('accounts', view='value', tenants=paper_aside.tenants) }}">Open paper</a>
+    </p>
+    {% endif %}
 </div>
 
 {# View switch — one Accounts surface, two lenses. #}
@@ -422,9 +431,9 @@
     <div class="col-md-4 col-12">
         <div class="income-card">
             <div class="income-label">Fees</div>
-            <div class="income-value
-                {% if income_panel.fees < 0 %}kpi-delta-neg
-                {% elif income_panel.fees > 0 %}kpi-delta-pos{% endif %}">
+            {# Fees are a reported cost, not a gain. Keep the dollar unsigned
+               unless the broker posted a rebate. #}
+            <div class="income-value{% if income_panel.fees < 0 %} kpi-delta-neg{% endif %}">
                 {{ '-' if income_panel.fees < 0 }}${{ "{:,.2f}".format(income_panel.fees|abs) }}
             </div>
             <div class="income-meta">Commissions, contract &amp; regulatory fees your broker reported</div>

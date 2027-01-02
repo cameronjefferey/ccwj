@@ -85,8 +85,10 @@
 <div class="acct-mgr" id="acct-mgr">
     <div class="review-hero" id="acct-hero">
         <p class="ov-date">Accounts</p>
-        <h1>{% if accounts %}{{ accounts|length }} connected{% else %}Connect a brokerage{% endif %}</h1>
-        {% if accounts %}
+        {% set csv_accounts = csv_accounts | default([]) %}
+        {% set connected_n = (accounts|length) + (csv_accounts|length) %}
+        <h1>{% if connected_n %}{{ connected_n }} connected{% else %}Connect a brokerage{% endif %}</h1>
+        {% if connected_n %}
         <p class="ov-line">Add a broker or another account. Read-only — HappyTrader never stores your broker password.</p>
         {% else %}
         <p class="ov-line">Connect a brokerage, then sync the accounts you want to mirror. Read-only — HappyTrader never stores your broker password.</p>
@@ -117,7 +119,7 @@
             </div>
             {% endif %}
 
-            {% if accounts %}
+            {% if accounts or csv_accounts %}
             {% if accounts|length > 1 %}
             {% set _ns = namespace(any_first_pending=false) %}
             {% for c in accounts %}
@@ -268,6 +270,26 @@
                 {% endfor %}
             </div>
             {% endfor %}
+            {% if csv_accounts %}
+            <div class="acct-group">
+                <div class="acct-group-head">
+                    <span class="badge">Uploaded CSV</span>
+                    <span class="acct-group-count">{{ csv_accounts|length }} account{{ 's' if csv_accounts|length != 1 else '' }}</span>
+                </div>
+                {% for row in csv_accounts %}
+                <div class="acct-row" id="acct-{{ row.tenant_id }}">
+                    <div class="who">
+                        <div class="acct-name">{{ row.label | account_label(row.tenant_id) }}</div>
+                        <div class="acct-meta">History upload — no SnapTrade sync on this account.</div>
+                    </div>
+                    <a href="{{ url_for('upload', tenant=row.tenant_id) }}" class="btn btn-sm btn-outline-primary">Upload more history</a>
+                </div>
+                {% endfor %}
+            </div>
+            {% endif %}
+            {% if not accounts %}
+            <p class="empty-hint mt-3">No brokerages linked through SnapTrade yet.</p>
+            {% endif %}
             {% else %}
             <p class="empty-hint mt-3">No brokerages connected yet through SnapTrade.</p>
             {% endif %}

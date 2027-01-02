@@ -195,9 +195,11 @@ def test_quote_triplet_puts_the_mid_between_bid_and_ask():
     assert thin["ask"] == "0.01"
 
 
-def test_beginner_readout_says_where_the_stock_had_to_go():
+def test_beginner_readout_says_where_the_stock_had_to_go(monkeypatch):
     from datetime import date
+    from app import paper_practice as practice
     from app.paper_practice import beginner_trade_sentence
+    monkeypatch.setattr(practice, "market_today", lambda now=None: date(2026, 9, 30))
     text = beginner_trade_sentence({
         "direction": "Bought",
         "contracts_bought_to_open": 1,
@@ -561,6 +563,7 @@ def test_placed_trade_is_the_thing_to_look_at_until_the_value_arrives(monkeypatc
         User, "get_by_id", staticmethod(lambda user_id: user if str(user_id) == "7" else None),
     )
     monkeypatch.setattr(practice, "latest_spots", lambda: {})
+    monkeypatch.setattr(practice, "market_today", lambda now=None: date(2026, 9, 30))
     receipt = practice_receipt({
         "sentence": "You are buying a call on SPY.",
         "symbol": "SPY",

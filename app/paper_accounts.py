@@ -211,17 +211,45 @@ def drop_paper_from_mixed_book(ids, rows_by_id):
     return list(ids)
 
 
+def _unscoped_paper_aside_ids() -> list[str]:
+    """Paper tenants an unscoped admin read may name beside the real total.
+
+    ``all_paper_tenant_ids()`` is every paper book in the warehouse. An
+    explicit id list skips the private-from-admin exclusion that
+    ``tenant_sql_and(None)`` applies, so hidden tenants have to be
+    removed here. A privacy-list miss fails closed to the admin's own
+    tenants plus the demo tenant.
+    """
+    paper = list(all_paper_tenant_ids())
+    try:
+        from app.admin_privacy import hidden_tenant_id_set
+
+        hidden = hidden_tenant_id_set()
+    except Exception as exc:
+        _log.warning("paper aside privacy list failed: %s", exc)
+        try:
+            from app.admin_privacy import fail_closed_allow_tenant_ids
+
+            allowed = set(fail_closed_allow_tenant_ids())
+        except Exception as allow_exc:
+            _log.warning("paper aside fail-closed allow list failed: %s", allow_exc)
+            return []
+        return [tid for tid in paper if tid in allowed]
+    return [tid for tid in paper if tid not in hidden]
+
+
 def paper_scope_note(user_id, scoped_ids) -> dict:
     """Whether this scope is the paper book, and which paper ids were left out.
 
     ``scoped_ids is None`` is the unscoped real book (admin). Paper ids
-    sit beside that total instead of inside it.
+    sit beside that total instead of inside it. Hidden-from-admin paper
+    tenants stay out of that aside.
     """
     empty = {"paper_only": False, "aside_ids": []}
     if scoped_ids is None:
         if not user_id:
             return empty
-        return {"paper_only": False, "aside_ids": list(all_paper_tenant_ids())}
+        return {"paper_only": False, "aside_ids": _unscoped_paper_aside_ids()}
     if not user_id:
         return empty
     try:

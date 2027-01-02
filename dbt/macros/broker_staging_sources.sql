@@ -34,6 +34,9 @@
     model has one shape. stg_history drops it before the table is
     published. It does not decide option open versus close. -#}
 {%- set _row_seq_expr = "cast(_row_seq as int64)" if '_row_seq' in _cols else "cast(null as int64)" -%}
+{#- Broker activity/order id. Absent on tables written before the column
+    existed, and blank on CSV rows. Staging must still parse. -#}
+{%- set _source_id_expr = "cast(source_id as string)" if 'source_id' in _cols else "cast(null as string)" -%}
     select
         cast(Account as string) as Account,
         {{ _user_id_expr }} as user_id,
@@ -46,6 +49,7 @@
         cast(Price as string) as Price,
         cast(fees_and_comm as string) as fees_and_comm,
         cast(Amount as string) as Amount,
+        {{ _source_id_expr }} as source_id,
         {{ _row_seq_expr }} as _row_seq
     from {{ source('raw_broker', 'trade_history') }}
     where {{ broker_row_filter('Account', broker_slug, is_catch_all) }}

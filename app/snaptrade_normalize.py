@@ -39,6 +39,7 @@ from typing import Iterable, Mapping, Optional, Sequence
 
 import pandas as pd
 
+from app.history_fill_identity import activity_source_id, order_source_id
 from app.upload import (
     BALANCE_SEED_COLUMNS,
     CRYPTO_SYMBOLS,
@@ -1280,6 +1281,7 @@ def activities_to_history_df(
             "Price": price if price else "",
             "fees_and_comm": fees if fees else "",
             "Amount": amount_signed,
+            "source_id": activity_source_id(act.get("id")),
         })
         # Companion share purchase for a reinvestment. The Cash Dividend
         # row above is unchanged so it dedups with rows already stored
@@ -1308,6 +1310,11 @@ def activities_to_history_df(
                 "Price": price,
                 "fees_and_comm": "",
                 "Amount": -abs(amount_f),
+                "source_id": (
+                    activity_source_id(act.get("id")) + ":reinvest"
+                    if activity_source_id(act.get("id"))
+                    else ""
+                ),
             })
 
     df = pd.DataFrame(rows, columns=HISTORY_SEED_COLUMNS)
@@ -1768,6 +1775,7 @@ def orders_to_history_df(
             # description then wins dedup and replaces the gross.
             "fees_and_comm": order_fees if order_fees else "",
             "Amount": amount_signed,
+            "source_id": order_source_id(order.get("brokerage_order_id")),
         })
 
     return pd.DataFrame(rows, columns=HISTORY_SEED_COLUMNS)

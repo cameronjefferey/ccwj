@@ -20,7 +20,7 @@
 --
 -- Explicit projection (same names and order as broker_history_rows):
 --   Account, user_id, tenant_id, Date, Action, Symbol, Description,
---   Quantity, Price, fees_and_comm, Amount, _row_seq
+--   Quantity, Price, fees_and_comm, Amount, source_id, _row_seq
 
 with empower_history as (
     {{ broker_history_rows('empower') }}
@@ -38,5 +38,6 @@ select
     Price,
     fees_and_comm,
     Amount,
+    source_id,
     _row_seq
 from empower_history

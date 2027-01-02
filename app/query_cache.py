@@ -498,9 +498,13 @@ def _execute(client, sql, job_config):
     signature (no ``job_config`` kwarg) so lightweight test stubs and any
     caller that never expected the kwarg keep working unchanged.
     """
+    from app.stg_history_source_id import query_with_source_id_fallback
+
     if job_config is None:
-        return _to_dataframe_fast(client.query(sql))
-    return _to_dataframe_fast(client.query(sql, job_config=job_config))
+        return _to_dataframe_fast(query_with_source_id_fallback(client, sql))
+    return _to_dataframe_fast(
+        query_with_source_id_fallback(client, sql, job_config=job_config)
+    )
 
 
 def cached_query_df(client, sql, job_config=None, label=None):

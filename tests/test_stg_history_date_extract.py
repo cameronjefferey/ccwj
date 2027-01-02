@@ -51,10 +51,10 @@ def test_expiry_date_cap_collapses_the_check2_fill_grain():
     """
     sql = _STG.read_text()
     assert "fill_ranked as (" in sql
-    assert "round(d.price, 4)" in sql
+    assert "round(c.price, 4)" in sql
     # Window PARTITION BY cannot be FLOAT64 (run 37091190523).
     assert "cast(d.quantity as string)" in sql
-    assert "cast(round(d.price, 4) as string)" in sql
+    assert "cast(round(c.price, 4) as string)" in sql
     assert "fee_adjusted asc" in sql
     assert "drop_estimated_fee" in sql
     assert "est\\. fee" in sql or r"est\. fee" in sql

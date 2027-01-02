@@ -2867,12 +2867,9 @@ def position_detail(symbol):
     selected_account = request.args.get("account", "")
     selected_strategy = request.args.get("strategy", "")
     selected_statuses = request.args.getlist("status")
-    selected_start_date = request.args.get("start_date", "")
-    selected_end_date = request.args.get("end_date", "")
-
-    start_date = _parse_date(selected_start_date)
-    end_date = _parse_date(selected_end_date)
-
+    # Date params from an older Positions link are ignored. Position Detail
+    # is the full position; filtering only the raw log made the headline and
+    # the fills disagree.
     # No secondary ``account == selected_account`` narrowing: tenant scope
     # (resolved from the selected display label, incl. disambiguated
     # colliding labels) already filtered these frames by tenant_id.
@@ -2889,10 +2886,6 @@ def position_detail(symbol):
             trades_df = trades_df[trades_df["strategy"] == selected_strategy]
     if selected_statuses and "status" in summary_df.columns:
         summary_df = summary_df[summary_df["status"].isin(selected_statuses)]
-    if start_date is not None and "trade_date" in trades_df.columns:
-        trades_df = trades_df[trades_df["trade_date"] >= start_date]
-    if end_date is not None and "trade_date" in trades_df.columns:
-        trades_df = trades_df[trades_df["trade_date"] <= end_date]
 
     # ── Position legs (read from int_position_legs mart) ──
     # The mart owns the canonical leg definition (equity sessions + option-only
