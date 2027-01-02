@@ -1368,12 +1368,12 @@ def _dedup_history_rows(df, seed_columns):
     every UI surface).
 
     Match grain: the trade key columns from ``seed_columns``,
-    excluding ``account`` and ``user_id`` (tenant metadata, not part
-    of the trade's identity). ``source_id`` is part of that grain when
-    the broker shipped one, so two orders with the same symbol, qty,
-    price, and fees stay two rows. Last-write-wins on collision so a
-    fresh sync always overrides a stale row when both are pinned to the
-    syncing user.
+    excluding ``account``, ``user_id``, and ``source_id``. Account and
+    user id are tenant metadata. ``source_id`` is applied after the
+    exact-key group is built: two orders with different ids stay two
+    rows, and a pre-id seed row collapses into its re-synced twin.
+    Putting ``source_id`` on the exact key left blank-symbol fees and
+    interest duplicated, because later passes skip those rows.
 
     Bug shipped May 2026 (commit ``cafc0713``: Sara Investment ASTS
     x2 — both float-drift forms in one Schwab sync response, the
@@ -1410,7 +1410,7 @@ def _dedup_history_rows(df, seed_columns):
     # v2 (see docs/V2_TENANT_KEY_DESIGN.md).
     key_cols = [
         c for c in seed_columns
-        if str(c).lower() not in ("account", "user_id")
+        if str(c).lower() not in ("account", "user_id", "source_id")
     ]
     if not key_cols:
         return df
@@ -1418,8 +1418,25 @@ def _dedup_history_rows(df, seed_columns):
     for c in key_cols:
         if c in canon.columns:
             canon[c] = canon[c].map(lambda v, _c=c: _canonicalize_key_cell(_c, v))
-    keep_mask = ~canon.duplicated(subset=key_cols, keep="last")
-    df = df.loc[keep_mask].reset_index(drop=True)
+    # Exact-key groups, then identity. A legacy row with no source_id
+    # and the same fee re-synced with an id are one row. Two fills with
+    # different ids stay two rows even when every other cell matches.
+    groups = {}
+    for pos in range(len(df)):
+        key = tuple(canon.iloc[pos][c] for c in key_cols)
+        groups.setdefault(key, []).append(pos)
+    drop_exact = set()
+    for positions in groups.values():
+        drop_exact |= collapse_positions_by_identity(
+            positions,
+            lambda pos, _df=df: _source_id_at(_df, pos),
+            lambda pos, _df=df: (
+                0 if _source_id_at(_df, pos) else 1,
+                -pos,
+            ),
+        )
+    if drop_exact:
+        df = df.loc[[i not in drop_exact for i in range(len(df))]].reset_index(drop=True)
 
     # ---- Second pass: cross-source dedup -----------------------------------
     # SnapTrade has TWO sources of truth for the same trade. The

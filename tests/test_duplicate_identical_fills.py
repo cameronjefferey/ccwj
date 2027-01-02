@@ -244,6 +244,85 @@ def test_weekly_email_total_includes_both_buys_and_both_sales():
     assert total == 198.00
 
 
+def _fee_row(*, source_id, desc="ADR MGMT FEE"):
+    return {
+        "Account": "Schwab Account",
+        "user_id": "1",
+        "tenant_id": TENANT,
+        "Date": "12/31/2026",
+        "Action": "ADR Mgmt Fee",
+        "Symbol": "",
+        "Description": desc,
+        "Quantity": "",
+        "Price": "",
+        "fees_and_comm": "",
+        "Amount": -1.25,
+        "source_id": source_id,
+    }
+
+
+def test_legacy_blank_symbol_fee_collapses_with_resynced_source_id():
+    legacy = _fee_row(source_id="")
+    synced = _fee_row(source_id="activity:fee-1")
+    out = _dedup_history_rows(
+        pd.DataFrame([legacy, synced]), HISTORY_SEED_COLUMNS,
+    )
+    assert len(out) == 1
+    assert out.iloc[0]["source_id"] == "activity:fee-1"
+
+
+def test_legacy_blank_symbol_interest_collapses_with_resynced_source_id():
+    legacy = _fee_row(source_id="", desc="CREDIT INTEREST")
+    legacy["Action"] = "Credit Interest"
+    legacy["Amount"] = 0.42
+    synced = dict(legacy)
+    synced["source_id"] = "activity:int-1"
+    out = _dedup_history_rows(
+        pd.DataFrame([legacy, synced]), HISTORY_SEED_COLUMNS,
+    )
+    assert len(out) == 1
+    assert out.iloc[0]["source_id"] == "activity:int-1"
+
+
+def test_legacy_fill_plus_two_synced_ids_keeps_two_rows():
+    legacy = _history_row(
+        action="Buy to Open",
+        source_id="",
+        desc="Bought 20 SPXW puts",
+        amount=-800.00,
+    )
+    legacy["Quantity"] = 20
+    legacy["Price"] = 4.00
+    first = dict(legacy)
+    first["source_id"] = "activity:buy-a"
+    second = dict(legacy)
+    second["source_id"] = "activity:buy-b"
+    out = _dedup_history_rows(
+        pd.DataFrame([legacy, first, second]), HISTORY_SEED_COLUMNS,
+    )
+    assert len(out) == 2
+    assert set(out["source_id"]) == {"activity:buy-a", "activity:buy-b"}
+
+
+def test_repair_legacy_blank_symbol_fee_collapses_with_source_id():
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "repair_history_fill_dedup",
+        Path(__file__).resolve().parents[1] / "scripts" / "repair_history_fill_dedup.py",
+    )
+    repair = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(repair)
+    legacy = _fee_row(source_id="")
+    synced = _fee_row(source_id="activity:fee-1")
+    out = repair._dedup_history_rows(
+        pd.DataFrame([legacy, synced]), repair.HISTORY_SEED_COLUMNS,
+    )
+    assert len(out) == 1
+    assert out.iloc[0]["source_id"] == "activity:fee-1"
+
+
 def test_alpaca_duplicate_fill_drop_still_keys_on_fill_wording():
     sql = (
         Path(__file__).resolve().parents[1]

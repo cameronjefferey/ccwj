@@ -355,7 +355,7 @@ def _dedup_history_rows(df, seed_columns):
             df = df.drop(index=list(drop_ids)).reset_index(drop=True)
     key_cols = [
         c for c in seed_columns
-        if str(c).lower() not in ("account", "user_id")
+        if str(c).lower() not in ("account", "user_id", "source_id")
     ]
     if not key_cols:
         return df
@@ -363,8 +363,22 @@ def _dedup_history_rows(df, seed_columns):
     for c in key_cols:
         if c in canon.columns:
             canon[c] = canon[c].map(lambda v, _c=c: _canonicalize_key_cell(_c, v))
-    keep_mask = ~canon.duplicated(subset=key_cols, keep="last")
-    df = df.loc[keep_mask].reset_index(drop=True)
+    groups = {}
+    for pos in range(len(df)):
+        key = tuple(canon.iloc[pos][c] for c in key_cols)
+        groups.setdefault(key, []).append(pos)
+    drop_exact = set()
+    for positions in groups.values():
+        drop_exact |= _fill_identity.collapse_positions_by_identity(
+            positions,
+            lambda pos: _fill_identity.normalize_source_id(df.iloc[pos]["source_id"]),
+            lambda pos: (
+                0 if _fill_identity.normalize_source_id(df.iloc[pos]["source_id"]) else 1,
+                -pos,
+            ),
+        )
+    if drop_exact:
+        df = df.loc[[i not in drop_exact for i in range(len(df))]].reset_index(drop=True)
 
     cross_key_lower = {"date", "action", "symbol", "quantity", "price"}
     cross_key_cols = [
