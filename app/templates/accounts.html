@@ -50,6 +50,15 @@
     </div>
     <h1>Account performance</h1>
     <p class="lede">A side-by-side view of every account you've connected &mdash; current value, what's invested, and how realized vs unrealized P&amp;L is trending over time.</p>
+    {% if paper_only %}
+    <p class="lede">These figures are the paper account.</p>
+    {% endif %}
+    {% if paper_aside %}
+    <p class="lede">Paper account value{% if paper_aside.value is not none %} {% if privacy_mode %}••••{% else %}${{ "{:,.0f}".format(paper_aside.value) }}{% endif %}{% endif %}
+        · not in this total ·
+        <a href="{{ url_for('accounts', tenants=paper_aside.tenants) }}">Open paper</a>
+    </p>
+    {% endif %}
 </div>
 
 {# View switch — one Accounts surface, two lenses (former /wealth page is
@@ -120,25 +129,25 @@
 {% if kpis %}
 <div class="text-muted small fw-semibold mb-2">{{ kpis.as_of_label or 'As of now' }}</div>
 <div class="row g-3 mb-3">
-    <div class="col">
+    <div class="col-6 col-md">
         <div class="card kpi-card p-3 text-center">
             <div class="kpi-label">Account Value</div>
             <div class="kpi-value">{% if privacy_mode %}••••{% else %}${{ "{:,.0f}".format(kpis.account_value) }}{% endif %}</div>
         </div>
     </div>
-    <div class="col">
+    <div class="col-6 col-md">
         <div class="card kpi-card p-3 text-center">
             <div class="kpi-label">Cash Balance</div>
             <div class="kpi-value">{% if privacy_mode %}••••{% else %}${{ "{:,.0f}".format(kpis.cash_balance) }}{% endif %}</div>
         </div>
     </div>
-    <div class="col">
+    <div class="col-6 col-md">
         <div class="card kpi-card p-3 text-center">
             <div class="kpi-label">Invested</div>
             <div class="kpi-value">{% if privacy_mode %}••••{% else %}${{ "{:,.0f}".format(kpis.invested_value) }}{% endif %}</div>
         </div>
     </div>
-    <div class="col">
+    <div class="col-6 col-md">
         <div class="card kpi-card p-3 text-center">
             <div class="kpi-label">{{ term('Unrealized P&L') }}</div>
             <div class="kpi-value {{ 'text-positive' if kpis.unrealized_pnl >= 0 else 'text-negative' }}">
@@ -157,7 +166,7 @@
        Account Value isn't misread as performance. Re-windows client-side
        on a time-frame change (see updateCards()). Hidden when there are no
        captured transfers. #}
-    <div class="col" id="kpiNetDepositsCol"
+    <div class="col-6 col-md" id="kpiNetDepositsCol"
          style="{{ '' if kpis.has_transfers else 'display:none;' }}">
         <div class="card kpi-card p-3 text-center" id="kpiNetDeposits">
             <div class="kpi-label">Net deposits</div>
@@ -168,7 +177,7 @@
     </div>
     {# Realized / Dividends / Net cards update INSTANTLY client-side when the
        time frame changes (see updateCards() in the scripts block). #}
-    <div class="col">
+    <div class="col-6 col-md">
         <div class="card kpi-card p-3 text-center" id="kpiRealized">
             <div class="kpi-label-row">
                 <div class="kpi-label">{{ 'Realized (period)' if period_kpis else 'Realized P&L' }}</div>
@@ -183,7 +192,7 @@
        can verify realized + unrealized + dividends = total return at a
        glance. Hidden when lifetime dividends are zero AND no window is
        selected, to avoid clutter for users who don't hold dividend payers. #}
-    <div class="col" id="kpiDividendsCol"
+    <div class="col-6 col-md" id="kpiDividendsCol"
          style="{{ '' if (period_kpis or kpis.dividend_income) else 'display:none;' }}">
         <div class="card kpi-card p-3 text-center" id="kpiDividends">
             <div class="kpi-label">{{ 'Dividends (period)' if period_kpis else 'Dividends' }}</div>
@@ -192,7 +201,7 @@
             </div>
         </div>
     </div>
-    <div class="col">
+    <div class="col-6 col-md">
         <div class="card kpi-card p-3 text-center" id="kpiNet">
             <div class="kpi-label">{{ 'Net P&L this period' if period_kpis else 'Total Return' }}</div>
             <div class="kpi-value {{ 'text-positive' if (period_kpis.net if period_kpis else kpis.total_return) >= 0 else 'text-negative' }}">
@@ -206,11 +215,13 @@
        breakout of how much of that return was eaten by fees, not an
        additional deduction. Hidden when lifetime fees round to $0 (an
        equity-only account whose broker never billed a per-trade fee). #}
-    <div class="col" id="kpiFeesCol"
+    <div class="col-6 col-md" id="kpiFeesCol"
          style="{{ '' if kpis.has_fees else 'display:none;' }}">
         <div class="card kpi-card p-3 text-center" id="kpiFees">
             <div class="kpi-label">{{ 'Fees (period)' if period_kpis else 'Fees' }}</div>
-            <div class="kpi-value {{ 'text-positive' if (period_kpis.fees if period_kpis else kpis.fees) >= 0 else 'text-negative' }}">
+            {# Fees are a cost already inside Realized. A positive fee total
+               is not a gain, so this card stays uncolored. #}
+            <div class="kpi-value">
                 ${{ "{:,.0f}".format(period_kpis.fees if period_kpis else kpis.fees) }}
             </div>
         </div>
@@ -632,8 +643,12 @@
                 return;
             }
             val.textContent = window.htMoney(Math.round(value), 0);
-            val.classList.toggle('text-positive', value >= 0);
-            val.classList.toggle('text-negative', value < 0);
+            if (cardId === 'kpiFees') {
+                val.classList.remove('text-positive', 'text-negative');
+            } else {
+                val.classList.toggle('text-positive', value >= 0);
+                val.classList.toggle('text-negative', value < 0);
+            }
         }
     }
 

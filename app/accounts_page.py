@@ -1023,10 +1023,20 @@ def accounts():
         for d_, p_ in zip(_cd2, _closed["total_pnl"]):
             realized_events.append([d_.isoformat(), float(p_ or 0)])
 
+    paper_only = False
+    paper_aside = None
+    try:
+        from app.weekly_review import _paper_book_aside
+        paper_only, paper_aside = _paper_book_aside(current_user.id, tenant_ids)
+    except Exception as exc:
+        app.logger.warning("Accounts paper aside failed: %s", exc)
+
     return render_template(
         "accounts.html",
         title="Accounts — Performance",
         kpis=kpis,
+        paper_only=paper_only,
+        paper_aside=paper_aside,
         summary_chart_json=json.dumps(summary_chart),
         strategy_chart_json=json.dumps(strategy_chart),
         realized_events_json=json.dumps(realized_events),

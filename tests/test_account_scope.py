@@ -96,6 +96,16 @@ def test_scope_cache_key_separates_tenant_subset_from_all_accounts():
     ) == "IRA"
 
 
+def test_groups_url_does_not_restore_a_saved_account_subset():
+    """A ?groups= link is already a scope. Restoring the cookie's account
+    subset can intersect that group down to no tenants and blank the page."""
+    owned = ["snaptrade:aaa", "snaptrade:bbb"]
+    assert decide_persisted_scope(
+        "weekly_review", "GET", {"groups": ["7"]},
+        "snaptrade:aaa", owned,
+    ) is None
+
+
 def test_explicit_url_wins_and_all_accounts_cookie_is_a_noop():
     owned = ["snaptrade:aaa", "snaptrade:bbb"]
     assert decide_persisted_scope(
