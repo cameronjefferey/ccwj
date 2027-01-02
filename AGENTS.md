@@ -1166,7 +1166,9 @@ it means two REAL same-day deposits of the same amount with identical
 broker descriptions would fuse. Same trade-off trades already accept; do
 NOT "fix" it by embedding SnapTrade activity ids in Description (an id
 that varies between reads would accumulate duplicates on every T+1
-re-read, which is worse).
+re-read, which is worse). `source_id` is therefore populated only for
+priced trade fills; deposits, dividends, interest, fees, and settlements
+stay on the established economic-key dedup.
 
 **Containment.** `cash_transfer` is INERT in every trade/session/option/
 dividend model (all filter to Equity/Call/Put/dividend). The one catch-all,

@@ -1087,6 +1087,26 @@ def _description_from_symbol(symbol_obj: Mapping) -> str:
 # Activities → trade_history rows
 # ---------------------------------------------------------------------------
 
+_ACTIVITY_FILL_ACTIONS = frozenset({
+    "Buy", "Sell", "Sell Short",
+    "Buy to Open", "Buy to Close", "Sell to Open", "Sell to Close",
+})
+
+
+def _activity_fill_source_id(action_label, symbol, price, activity_id) -> str:
+    """Return an activity identity only for a priced trade fill.
+
+    SnapTrade activity ids are not stable for every activity type across
+    T+1 reads. Using them on deposits, dividends, interest, fees, or
+    settlements makes an unchanged event look new on every sync and bypasses
+    the economic-key dedup. Priced fills are the only rows where ids are
+    needed to distinguish two genuinely separate, otherwise-identical orders.
+    """
+    if action_label not in _ACTIVITY_FILL_ACTIONS or not symbol or not price:
+        return ""
+    return activity_source_id(activity_id)
+
+
 def activities_to_history_df(
     activities: Iterable[Mapping],
     *,
@@ -1269,6 +1289,9 @@ def activities_to_history_df(
         ):
             continue
 
+        fill_source_id = _activity_fill_source_id(
+            action_label, sym_str, price, act.get("id"),
+        )
         rows.append({
             "Account": account_name,
             "user_id": user_id_int,
@@ -1281,7 +1304,7 @@ def activities_to_history_df(
             "Price": price if price else "",
             "fees_and_comm": fees if fees else "",
             "Amount": amount_signed,
-            "source_id": activity_source_id(act.get("id")),
+            "source_id": fill_source_id,
         })
         # Companion share purchase for a reinvestment. The Cash Dividend
         # row above is unchanged so it dedups with rows already stored
@@ -1310,11 +1333,10 @@ def activities_to_history_df(
                 "Price": price,
                 "fees_and_comm": "",
                 "Amount": -abs(amount_f),
-                "source_id": (
-                    activity_source_id(act.get("id")) + ":reinvest"
-                    if activity_source_id(act.get("id"))
-                    else ""
-                ),
+                # The parent is a dividend activity, whose SnapTrade id can
+                # change between reads. Keep the established economic-key
+                # dedup for both sides of the reinvestment.
+                "source_id": "",
             })
 
     df = pd.DataFrame(rows, columns=HISTORY_SEED_COLUMNS)

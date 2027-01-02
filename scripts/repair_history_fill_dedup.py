@@ -199,6 +199,11 @@ _STG_CASH_IN_ACTIONS = {
     "equity_sell", "equity_sell_short", "option_sell_to_open",
     "option_sell_to_close", "dividend", "credit_interest",
 }
+_SOURCE_ID_FILL_ACTIONS = frozenset({
+    "equity_buy", "equity_sell", "equity_sell_short",
+    "option_buy_to_open", "option_buy_to_close",
+    "option_sell_to_open", "option_sell_to_close",
+})
 
 
 def _normalize_history_action(value):
@@ -339,6 +344,33 @@ def _dedup_history_rows(df, seed_columns):
     if "source_id" not in df.columns:
         df = df.copy()
         df["source_id"] = ""
+    # SnapTrade activity ids are not stable for non-fill events. Preserve
+    # broker identity only where a priced trade fill needs it to distinguish
+    # two otherwise-identical orders; repair any already-stamped non-fills.
+    action_col = next(
+        (c for c in df.columns if str(c).lower() == "action"), None,
+    )
+    symbol_col = next(
+        (c for c in df.columns if str(c).lower() == "symbol"), None,
+    )
+    price_col = next(
+        (c for c in df.columns if str(c).lower() == "price"), None,
+    )
+    if all((action_col, symbol_col, price_col)):
+        eligible_source_id = (
+            df[action_col].map(_normalize_history_action).isin(
+                _SOURCE_ID_FILL_ACTIONS
+            )
+            & df[symbol_col].map(lambda v: _canonicalize_seed_cell(v) != "")
+            & df[price_col].map(lambda v: _canonicalize_seed_cell(v) != "")
+            & ~df["source_id"].map(
+                _fill_identity.normalize_source_id
+            ).str.endswith(":reinvest")
+        )
+        if bool((~eligible_source_id).any()):
+            df = df.copy()
+            df["source_id"] = df["source_id"].astype("object")
+            df.loc[~eligible_source_id, "source_id"] = ""
     sid = df["source_id"].map(_fill_identity.normalize_source_id)
     identified = sid != ""
     if bool(identified.any()):
