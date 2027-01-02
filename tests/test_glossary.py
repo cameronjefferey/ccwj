@@ -105,6 +105,12 @@ def test_sort_link_is_the_trigger_and_escapes_the_href():
     assert str(render_term_link("Symbol", "/positions?page=1")) == (
         '<a href="/positions?page=1">Symbol</a>'
     )
+    # A Jinja macro hands this helper an href that is already escaped.
+    escaped = str(render_term_link(
+        "Realized", "/positions?sort=realized&amp;dir=desc"
+    ))
+    assert 'href="/positions?sort=realized&amp;dir=desc"' in escaped
+    assert "&amp;amp;" not in escaped
 
 
 def test_positions_headers_use_the_word_not_an_icon():
