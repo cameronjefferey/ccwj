@@ -4337,7 +4337,9 @@ def _dedupe_lot_fills(records):
     Two contract rows for the same OCC (a second user_id, a second
     account) repeat every fill. The copies double the lot cash, the
     gap check rejects the swap, and the fused 30× tile stays. Two
-    partials that differ in quantity, price, or amount stay.
+    partials that differ in quantity, price, or amount stay. Two
+    separate orders with the same quantity, price, and fees stay when
+    their ``source_id`` values differ.
     """
     seen = set()
     unique = []
@@ -4352,6 +4354,7 @@ def _dedupe_lot_fills(records):
         except (TypeError, ValueError):
             unique.append(row)
             continue
+        source_id = str(_fill_field(row, "source_id", default="") or "").strip()
         ident = (
             str(_fill_field(row, "tenant_id", default="") or ""),
             str(_fill_field(row, "account", default="") or ""),
@@ -4359,7 +4362,10 @@ def _dedupe_lot_fills(records):
             _fill_action_text(row),
             _iso_day(_fill_field(row, "trade_date", "Date", "date")),
             qty, price, amount, fee,
+            source_id,
         )
+        # Join copies of one fill share a source_id (or are both blank)
+        # and still collapse. Two orders with distinct ids stay.
         if ident in seen:
             continue
         seen.add(ident)
@@ -7507,7 +7513,7 @@ WITH raw AS (
     SELECT
         tenant_id, account, user_id, trade_date, action, trade_symbol,
         underlying_symbol, description, quantity, price, amount, fees,
-        instrument_type, option_expiry
+        instrument_type, option_expiry, source_id
     FROM `ccwj-dbt.analytics.stg_history`
     WHERE (
         trade_date = @day
@@ -7624,6 +7630,7 @@ history_rows AS (
         f.tenant_id, f.account, f.user_id, f.trade_date, f.action,
         f.trade_symbol, f.underlying_symbol, f.description, f.quantity,
         f.price, f.amount, f.fees, f.instrument_type, f.option_expiry,
+        f.source_id,
         CASE
             WHEN f.action IN ('equity_sell', 'equity_sell_short')
                 THEN e.realized_pnl
@@ -7699,6 +7706,7 @@ settlements AS (
             ELSE 'Call'
         END AS instrument_type,
         c.option_expiry,
+        CAST(NULL AS STRING) AS source_id,
         d.realized_pnl,
         c.direction
     FROM contract_rows c
@@ -7750,7 +7758,7 @@ legs AS (
 SELECT
     c.tenant_id, c.account, c.user_id, c.trade_date, c.action, c.trade_symbol,
     c.underlying_symbol, c.description, c.quantity, c.price, c.amount,
-    c.fees, c.instrument_type, c.option_expiry, c.realized_pnl,
+    c.fees, c.instrument_type, c.option_expiry, c.source_id, c.realized_pnl,
     c.direction,
     l.open_date AS leg_open_date,
     s.strategy

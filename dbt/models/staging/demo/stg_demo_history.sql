@@ -58,6 +58,7 @@ with mirror as (
         Price,
         fees_and_comm,
         Amount,
+        source_id,
         _row_seq
     from {{ ref('stg_broker_alpaca_history') }}
     where tenant_id = '{{ var("demo_source_tenant_id", "") }}'
@@ -79,6 +80,7 @@ with mirror as (
         cast(Price as string)                   as Price,
         cast(fees_and_comm as string)           as fees_and_comm,
         cast(Amount as string)                  as Amount,
+        cast(null as string)                    as source_id,
         cast(null as int64)                    as _row_seq,
         {{ parse_seed_date('Date') }}           as _d,
         lower(trim(cast(Action as string)))     as _a,
@@ -120,6 +122,7 @@ seed as (
                 then cast(s._amt * (s._p + 0.01) / s._p as string)
             else s.Amount
         end as Amount,
+        s.source_id,
         s._row_seq
     from seed_base s
     left join mirror_keys k

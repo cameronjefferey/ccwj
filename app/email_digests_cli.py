@@ -127,7 +127,8 @@ SELECT
     h.quantity,
     h.price,
     h.fees,
-    h.amount
+    h.amount,
+    h.source_id
 FROM `{_PROJECT}.stg_history` h
 JOIN closed c
   ON h.tenant_id = c.tenant_id

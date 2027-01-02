@@ -58,7 +58,22 @@ HISTORY_SEED_COLUMNS = [
     "Account", "user_id", "tenant_id",
     "Date", "Action", "Symbol", "Description",
     "Quantity", "Price", "fees_and_comm", "Amount",
+    "source_id",
 ]
+
+
+def _load_fill_identity():
+    """Load the Flask-free identity helper without importing ``app``."""
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[1] / "app" / "history_fill_identity.py"
+    spec = importlib.util.spec_from_file_location("history_fill_identity", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_fill_identity = _load_fill_identity()
 
 
 # Mirrors app.upload._BLANK_NUMERIC_SENTINELS (run 33140422151).
@@ -321,6 +336,23 @@ def _dedup_history_rows(df, seed_columns):
     """Same grain as ``app.upload._dedup_history_rows`` (staging action)."""
     if df is None or df.empty:
         return df
+    if "source_id" not in df.columns:
+        df = df.copy()
+        df["source_id"] = ""
+    sid = df["source_id"].map(_fill_identity.normalize_source_id)
+    identified = sid != ""
+    if bool(identified.any()):
+        keyed = df.loc[identified].copy()
+        keyed["_sid"] = sid.loc[identified]
+        keyed["_tid"] = (
+            df.loc[identified, "tenant_id"].map(lambda v: str(v or "").strip())
+            if "tenant_id" in df.columns
+            else ""
+        )
+        keep_ids = ~keyed.duplicated(subset=["_tid", "_sid"], keep="last")
+        drop_ids = set(keyed.index[~keep_ids])
+        if drop_ids:
+            df = df.drop(index=list(drop_ids)).reset_index(drop=True)
     key_cols = [
         c for c in seed_columns
         if str(c).lower() not in ("account", "user_id")
@@ -371,19 +403,21 @@ def _dedup_history_rows(df, seed_columns):
             ]
         else:
             canon2[c] = canon2[c].map(lambda v, _c=c: _canonicalize_key_cell(_c, v))
-    desc_lens = df["Description"].fillna("").astype(str).str.len()
-    order = (-desc_lens.to_numpy()).argsort(kind="stable")
-
-    seen: set = set()
-    drop_positions: set = set()
-    for pos in order:
+    groups = {}
+    for pos in range(len(df)):
         if not bool(eligible.iloc[pos]):
             continue
         key = tuple(canon2.iloc[pos][c] for c in cross_key_cols)
-        if key in seen:
-            drop_positions.add(pos)
-        else:
-            seen.add(key)
+        groups.setdefault(key, []).append(pos)
+    drop_positions = set()
+    for positions in groups.values():
+        drop_positions |= _fill_identity.collapse_positions_by_identity(
+            positions,
+            lambda pos: _fill_identity.normalize_source_id(
+                df.iloc[pos]["source_id"] if "source_id" in df.columns else ""
+            ),
+            lambda pos: (-len(str(df.at[pos, "Description"] or "")), pos),
+        )
     if drop_positions:
         keep_mask2 = [i not in drop_positions for i in range(len(df))]
         df = df.loc[keep_mask2].reset_index(drop=True)
@@ -405,11 +439,8 @@ def _dedup_history_rows(df, seed_columns):
             lambda v: _normalize_history_action(v) == "cash_transfer"
         )
     )
-    desc_lens3 = df["Description"].fillna("").astype(str).str.len()
-    order3 = (-desc_lens3.to_numpy()).argsort(kind="stable")
-    seen3: set = set()
-    drop3: set = set()
-    for pos in order3:
+    groups3 = {}
+    for pos in range(len(df)):
         if not bool(eligible3.iloc[pos]):
             continue
         key3 = (
@@ -422,10 +453,14 @@ def _dedup_history_rows(df, seed_columns):
                 df.iloc[pos][action_col], df.iloc[pos][amount_col],
             ),
         )
-        if key3 in seen3:
-            drop3.add(pos)
-        else:
-            seen3.add(key3)
+        groups3.setdefault(key3, []).append(pos)
+    drop3 = set()
+    for positions in groups3.values():
+        drop3 |= _fill_identity.collapse_positions_by_identity(
+            positions,
+            lambda pos: _fill_identity.normalize_source_id(df.iloc[pos]["source_id"]),
+            lambda pos: (-len(str(df.at[pos, "Description"] or "")), pos),
+        )
     if drop3:
         keep_mask3 = [i not in drop3 for i in range(len(df))]
         df = df.loc[keep_mask3].reset_index(drop=True)
@@ -436,11 +471,8 @@ def _dedup_history_rows(df, seed_columns):
         df[sym_col].map(lambda v: _canonicalize_seed_cell(v) != "")
         & ~qty_blank
     )
-    desc_lens4 = df["Description"].fillna("").astype(str).str.len()
-    order4 = (-desc_lens4.to_numpy()).argsort(kind="stable")
-    seen4: set = set()
-    drop4: set = set()
-    for pos in order4:
+    groups4 = {}
+    for pos in range(len(df)):
         if not bool(eligible4.iloc[pos]):
             continue
         key4 = (
@@ -452,10 +484,14 @@ def _dedup_history_rows(df, seed_columns):
                 df.iloc[pos][action_col], df.iloc[pos][amount_col],
             ),
         )
-        if key4 in seen4:
-            drop4.add(pos)
-        else:
-            seen4.add(key4)
+        groups4.setdefault(key4, []).append(pos)
+    drop4 = set()
+    for positions in groups4.values():
+        drop4 |= _fill_identity.collapse_positions_by_identity(
+            positions,
+            lambda pos: _fill_identity.normalize_source_id(df.iloc[pos]["source_id"]),
+            lambda pos: (-len(str(df.at[pos, "Description"] or "")), pos),
+        )
     if not drop4:
         return df
     keep_mask4 = [i not in drop4 for i in range(len(df))]

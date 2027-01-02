@@ -143,6 +143,7 @@ select
                 as string)
         else Amount
     end as Amount,
+    source_id,
     _row_seq
 from grouped
 where

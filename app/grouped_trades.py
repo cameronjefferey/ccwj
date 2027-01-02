@@ -78,7 +78,8 @@ SELECT
   quantity,
   price,
   amount,
-  trade_date
+  trade_date,
+  source_id
 FROM `ccwj-dbt.analytics.stg_history`
 WHERE instrument_type IN ('Call', 'Put')
   AND action IN (
