@@ -82,8 +82,19 @@ STRATEGY_FIT_OPTIONS_QUERY = """
         dte_bucket,
         moneyness_at_open,
         total_pnl,
-        num_trades AS num_individual_trades
-    FROM `ccwj-dbt.analytics.int_option_trade_kinds`
+        num_trades AS num_individual_trades,
+        (
+          SELECT MAX(GREATEST(
+            COALESCE(c.contracts_sold_to_open, 0),
+            COALESCE(c.contracts_bought_to_open, 0)
+          ))
+          FROM `ccwj-dbt.analytics.int_option_contracts` c
+          WHERE c.tenant_id IS NOT DISTINCT FROM int_option_trade_kinds.tenant_id
+            AND c.account = int_option_trade_kinds.account
+            AND c.user_id IS NOT DISTINCT FROM int_option_trade_kinds.user_id
+            AND c.trade_symbol = int_option_trade_kinds.trade_symbol
+        ) AS quantity
+    FROM `ccwj-dbt.analytics.int_option_trade_kinds` AS int_option_trade_kinds
     -- Settlement pending stays in this read so a partner leg is still visible.
     WHERE 1=1
     {tenant_filter}

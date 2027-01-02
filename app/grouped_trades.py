@@ -45,8 +45,24 @@ SELECT
   total_pnl,
   realized_pnl,
   unrealized_pnl,
-  days_in_trade
-FROM `ccwj-dbt.analytics.int_strategy_classification`
+  days_in_trade,
+  -- Pairing needs the contract count. Without it a 20-lot short and a
+  -- 10-lot long look the same size and collapse into one result when
+  -- the fill read is missing.
+  CASE
+    WHEN trade_group_type = 'option_contract' THEN (
+      SELECT MAX(GREATEST(
+        COALESCE(c.contracts_sold_to_open, 0),
+        COALESCE(c.contracts_bought_to_open, 0)
+      ))
+      FROM `ccwj-dbt.analytics.int_option_contracts` c
+      WHERE c.tenant_id IS NOT DISTINCT FROM int_strategy_classification.tenant_id
+        AND c.account = int_strategy_classification.account
+        AND c.user_id IS NOT DISTINCT FROM int_strategy_classification.user_id
+        AND c.trade_symbol = int_strategy_classification.trade_symbol
+    )
+  END AS quantity
+FROM `ccwj-dbt.analytics.int_strategy_classification` AS int_strategy_classification
 WHERE strategy IS NOT NULL AND TRIM(strategy) != ''
   {tenant_filter}
 """

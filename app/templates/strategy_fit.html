@@ -533,6 +533,9 @@
             {% if drill_sector %}<input type="hidden" name="sector" value="{{ drill_sector }}">{% endif %}
             {% if dim %}<input type="hidden" name="dim" value="{{ dim }}">{% endif %}
             {% include "_account_scope_filters.html" %}
+            {% if scope_is_filtered %}
+            <a class="filter-reset" href="{{ url_for('strategies', view='fit', dim=dim, sector=drill_sector or none, scope='all') }}">Reset</a>
+            {% endif %}
         </form>
         {% endif %}
     </div>
@@ -549,7 +552,7 @@
         </div>
         <div>
             <div class="ov-k">{{ term('Win rate') }}</div>
-            <div class="ov-big ov-invest">{{ "{:.0%}".format(baseline_win_rate) }}</div>
+            <div class="ov-big ov-invest">{% if grand_total.num_winners + grand_total.num_losers %}{{ "{:.0%}".format(baseline_win_rate) }}{% else %}&mdash;{% endif %}</div>
         </div>
         <div>
             <div class="ov-k">{{ 'Trades' if trades_grouped else 'Fills' }}</div>
@@ -737,7 +740,7 @@
                             data-num-losers="{{ c.num_losers | int }}"
                             data-num-symbols="{{ c.num_symbols | int }}"
                             data-positions-url="{{ drill_url }}"
-                            title="{{ strat }} in {{ col }} · {{ c.num_trades | int }} {{ count_nouns if c.num_trades != 1 else count_noun }} · {{ '{:.0%}'.format(c.win_rate) }} win · {{ money(c.expectancy, 2) }} per {{ count_noun }} · {{ money(c.total_pnl, 0) }} total · click for details">
+                            title="{{ strat }} in {{ col }} · {{ c.num_trades | int }} {{ count_nouns if c.num_trades != 1 else count_noun }}{% if (c.num_winners + c.num_losers) > 0 %} · {{ '{:.0%}'.format(c.win_rate) }} win{% endif %} · {{ money(c.expectancy, 2) }} per {{ count_noun }} · {{ money(c.total_pnl, 0) }} total · click for details">
                             <span class="cell-pnl"></span>
                             <span class="cell-meta">{{ c.num_trades | int }} {{ count_nouns if c.num_trades != 1 else count_noun }}{% if (c.num_winners + c.num_losers) > 0 %} · {{ "{:.0%}".format(c.win_rate) }}{% endif %}</span>
                         </td>
@@ -801,7 +804,7 @@
                         {{ money(grand_total.total_pnl, 0, true) }}
                     </span>
                     <span class="cell-meta">
-                        {{ grand_total.num_trades | int }} {{ count_nouns if grand_total.num_trades != 1 else count_noun }} · {{ "{:.0%}".format(grand_total.win_rate) }}
+                        {{ grand_total.num_trades | int }} {{ count_nouns if grand_total.num_trades != 1 else count_noun }}{% if (grand_total.num_winners + grand_total.num_losers) > 0 %} · {{ "{:.0%}".format(grand_total.win_rate) }}{% endif %}
                     </span>
                 </td>
                 {% endif %}
@@ -837,8 +840,8 @@
                 <div class="pair">
                     <span class="strat-tag">{{ c.strategy }}</span>
                     <span class="text-muted small">in</span>
-                    <span class="ind-tag">{{ c[col_field] }}</span>
-                    <span class="meta">{{ c.num_trades | int }} {{ count_nouns if c.num_trades != 1 else count_noun }} · {{ "{:.0%}".format(c.win_rate) }} win · {{ money(c.expectancy, 0) }} per {{ count_noun }}</span>
+                    <span class="ind-tag">{{ c[col_field]|plain_label }}</span>
+                    <span class="meta">{{ c.num_trades | int }} {{ count_nouns if c.num_trades != 1 else count_noun }}{% if (c.num_winners + c.num_losers) > 0 %} · {{ "{:.0%}".format(c.win_rate) }} win{% endif %} · {{ money(c.expectancy, 0) }} per {{ count_noun }}</span>
                     <span class="pnl-big pos">{{ money(c.total_pnl, 0, true) }}</span>
                 </div>
                 {% endfor %}
@@ -851,8 +854,8 @@
                 <div class="pair">
                     <span class="strat-tag">{{ c.strategy }}</span>
                     <span class="text-muted small">in</span>
-                    <span class="ind-tag">{{ c[col_field] }}</span>
-                    <span class="meta">{{ c.num_trades | int }} {{ count_nouns if c.num_trades != 1 else count_noun }} · {{ "{:.0%}".format(c.win_rate) }} win · {{ money(c.expectancy, 0) }} per {{ count_noun }}</span>
+                    <span class="ind-tag">{{ c[col_field]|plain_label }}</span>
+                    <span class="meta">{{ c.num_trades | int }} {{ count_nouns if c.num_trades != 1 else count_noun }}{% if (c.num_winners + c.num_losers) > 0 %} · {{ "{:.0%}".format(c.win_rate) }} win{% endif %} · {{ money(c.expectancy, 0) }} per {{ count_noun }}</span>
                     <span class="pnl-big neg">{{ money(c.total_pnl, 0) }}</span>
                 </div>
                 {% endfor %}
